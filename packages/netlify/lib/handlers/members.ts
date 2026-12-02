@@ -8,6 +8,18 @@ import { HttpError, json, parseJsonBody, requireUuid } from '../http';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+type DeliveryMode = 'email' | 'link';
+
+function parseDeliveryMode(raw: unknown): DeliveryMode {
+  if (raw === undefined || raw === null) return 'email';
+  if (raw === 'email' || raw === 'link') return raw;
+  throw new HttpError(400, 'invalid_mode', 'mode must be email or link');
+}
+
+function isEmailExistsError(error: { code?: string; status?: number } | null | undefined): boolean {
+  return error?.code === 'email_exists' || error?.status === 422;
+}
+
 async function listAllAuthUsers(deps: Deps): Promise<User[]> {
   const users: User[] = [];
   const perPage = 1000;
@@ -74,44 +86,235 @@ export async function listMembers(event: HandlerEvent, deps: Deps) {
   return json(200, { members, servantRoles: SERVANT_ROLES });
 }
 
+async function resendInvite(adminId: string, body: Record<string, unknown>, mode: DeliveryMode, deps: Deps) {
+  const profileId = requireUuid(body.profileId, 'profileId');
+
+  const { data: userData, error: userError } = await deps.db.auth.admin.getUserById(profileId);
+  if (userError || !userData.user) {
+    throw new HttpError(404, 'member_not_found', 'Member not found');
+  }
+
+  const target = userData.user;
+  const email = target.email;
+  if (!email) {
+    throw new HttpError(400, 'no_email', 'This member does not have an email address');
+  }
+  if (target.last_sign_in_at) {
+    await audit(deps.db, {
+      actorId: adminId,
+      action: 'members.invite_resend',
+      outcome: 'conflict',
+      targetProfileId: profileId,
+      details: { mode, reason: 'already_signed_in' },
+    });
+    throw new HttpError(409, 'already_signed_in', 'This member has already signed in. Use password reset instead.');
+  }
+
+  const redirectTo = `${deps.siteUrl}/account`;
+
+  if (mode === 'email') {
+    const { error } = await deps.db.auth.admin.inviteUserByEmail(email, { redirectTo });
+    if (error) {
+      await audit(deps.db, {
+        actorId: adminId,
+        action: 'members.invite_resend',
+        outcome: 'failure',
+        targetProfileId: profileId,
+        details: { mode, reason: error.code ?? 'unknown' },
+      });
+      throw new HttpError(502, 'invite_failed', 'The invitation could not be resent');
+    }
+
+    await audit(deps.db, {
+      actorId: adminId,
+      action: 'members.invite_resend',
+      outcome: 'success',
+      targetProfileId: profileId,
+      details: { mode },
+    });
+    return json(200, { id: profileId, email, mode });
+  }
+
+  // Try type: 'invite' first; if GoTrue refuses it for an already-created
+  // unconfirmed account, fall back to a magiclink to /account where the member
+  // is prompted to set their password.
+  let linkResult = await deps.db.auth.admin.generateLink({
+    type: 'invite',
+    email,
+    options: { redirectTo },
+  });
+  if (linkResult.error && isEmailExistsError(linkResult.error)) {
+    linkResult = await deps.db.auth.admin.generateLink({
+      type: 'magiclink',
+      email,
+      options: { redirectTo },
+    });
+  }
+
+  const actionLink = linkResult.data?.properties?.action_link;
+  if (linkResult.error || !actionLink) {
+    await audit(deps.db, {
+      actorId: adminId,
+      action: 'members.invite_resend',
+      outcome: 'failure',
+      targetProfileId: profileId,
+      details: { mode, reason: linkResult.error?.code ?? 'unknown' },
+    });
+    throw new HttpError(502, 'invite_failed', 'Could not generate a new invite link');
+  }
+
+  await audit(deps.db, {
+    actorId: adminId,
+    action: 'members.invite_resend',
+    outcome: 'success',
+    targetProfileId: profileId,
+    details: { mode },
+  });
+  return json(200, { id: profileId, email, mode, actionLink });
+}
+
 export async function inviteMember(event: HandlerEvent, deps: Deps) {
   const admin = await requireAdmin(event, deps.db, 'members.invite');
   const body = parseJsonBody(event);
 
+  const action = body.action === undefined ? 'invite' : body.action;
+  if (action !== 'invite' && action !== 'resend') {
+    throw new HttpError(400, 'invalid_action', 'Unknown invite action');
+  }
+  const mode = parseDeliveryMode(body.mode);
+
+  if (action === 'resend') {
+    return resendInvite(admin.id, body, mode, deps);
+  }
+
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   if (!EMAIL_RE.test(email) || email.length > 254) throw new HttpError(400, 'invalid_email', 'Enter a valid email address');
   const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
+  const redirectTo = `${deps.siteUrl}/account`;
+  const userData = name ? { name } : undefined;
 
-  const { data, error } = await deps.db.auth.admin.inviteUserByEmail(email, {
-    redirectTo: `${deps.siteUrl}/account`,
-    data: name ? { name } : undefined,
-  });
-  if (error || !data.user) {
-    const exists = error?.code === 'email_exists' || error?.status === 422;
+  let invitedUser: User | null = null;
+  let actionLink: string | undefined;
+  let inviteError: { code?: string; status?: number } | null = null;
+
+  if (mode === 'email') {
+    const { data, error } = await deps.db.auth.admin.inviteUserByEmail(email, { redirectTo, data: userData });
+    invitedUser = data.user;
+    inviteError = error;
+  } else {
+    const { data, error } = await deps.db.auth.admin.generateLink({
+      type: 'invite',
+      email,
+      options: { redirectTo, data: userData },
+    });
+    invitedUser = data.user;
+    actionLink = data.properties?.action_link;
+    inviteError = error;
+  }
+
+  if (inviteError || !invitedUser || (mode === 'link' && !actionLink)) {
+    const exists = isEmailExistsError(inviteError);
     await audit(deps.db, {
       actorId: admin.id,
       action: 'members.invite',
       outcome: exists ? 'conflict' : 'failure',
-      details: { reason: exists ? 'already_registered' : error?.code ?? 'unknown' },
+      details: { mode, reason: exists ? 'already_registered' : inviteError?.code ?? 'unknown' },
     });
     if (exists) throw new HttpError(409, 'already_registered', 'That email already has a website account');
-    throw new HttpError(502, 'invite_failed', 'The invitation could not be sent');
+    throw new HttpError(
+      502,
+      'invite_failed',
+      mode === 'link' ? 'Could not generate an invite link' : 'The invitation could not be sent',
+    );
   }
 
   // No auth trigger creates profiles in this project, so create one now so
   // admins can assign roles and enable chat before the first sign-in.
   const { error: profileError } = await deps.db
     .from('profiles')
-    .upsert({ id: data.user.id, ...(name ? { name } : {}) }, { onConflict: 'id', ignoreDuplicates: true });
+    .upsert({ id: invitedUser.id, ...(name ? { name } : {}) }, { onConflict: 'id', ignoreDuplicates: true });
 
   await audit(deps.db, {
     actorId: admin.id,
     action: 'members.invite',
     outcome: 'success',
-    targetProfileId: data.user.id,
-    details: { profileCreated: !profileError },
+    targetProfileId: invitedUser.id,
+    details: { mode, profileCreated: !profileError },
   });
-  return json(201, { id: data.user.id, email, profileCreated: !profileError });
+  return json(201, {
+    id: invitedUser.id,
+    email,
+    profileCreated: !profileError,
+    mode,
+    ...(actionLink ? { actionLink } : {}),
+  });
+}
+
+export async function resetMemberPassword(event: HandlerEvent, deps: Deps) {
+  const admin = await requireAdmin(event, deps.db, 'members.password_reset');
+  const body = parseJsonBody(event);
+  const profileId = requireUuid(body.profileId, 'profileId');
+  const mode = parseDeliveryMode(body.mode);
+
+  const { data: userData, error: userError } = await deps.db.auth.admin.getUserById(profileId);
+  if (userError || !userData.user) {
+    throw new HttpError(404, 'member_not_found', 'Member not found');
+  }
+  const email = userData.user.email;
+  if (!email) {
+    throw new HttpError(400, 'no_email', 'This member does not have an email address');
+  }
+
+  const redirectTo = `${deps.siteUrl}/reset-password`;
+
+  if (mode === 'email') {
+    const { error } = await deps.db.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) {
+      await audit(deps.db, {
+        actorId: admin.id,
+        action: 'members.password_reset',
+        outcome: 'failure',
+        targetProfileId: profileId,
+        details: { mode, reason: error.code ?? 'unknown' },
+      });
+      throw new HttpError(502, 'password_reset_failed', 'Could not send the password reset email');
+    }
+
+    await audit(deps.db, {
+      actorId: admin.id,
+      action: 'members.password_reset',
+      outcome: 'success',
+      targetProfileId: profileId,
+      details: { mode },
+    });
+    return json(200, { id: profileId, email, mode });
+  }
+
+  const { data, error } = await deps.db.auth.admin.generateLink({
+    type: 'recovery',
+    email,
+    options: { redirectTo },
+  });
+  const actionLink = data?.properties?.action_link;
+  if (error || !actionLink) {
+    await audit(deps.db, {
+      actorId: admin.id,
+      action: 'members.password_reset',
+      outcome: 'failure',
+      targetProfileId: profileId,
+      details: { mode, reason: error?.code ?? 'unknown' },
+    });
+    throw new HttpError(502, 'password_reset_failed', 'Could not generate a password reset link');
+  }
+
+  await audit(deps.db, {
+    actorId: admin.id,
+    action: 'members.password_reset',
+    outcome: 'success',
+    targetProfileId: profileId,
+    details: { mode },
+  });
+  return json(200, { id: profileId, email, mode, actionLink });
 }
 
 export async function setServantRoles(event: HandlerEvent, deps: Deps) {

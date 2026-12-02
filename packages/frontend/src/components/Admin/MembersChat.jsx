@@ -93,20 +93,89 @@ const ChatStatus = ({ member }) => {
   )
 }
 
+const CopyLinkBox = ({ link, warning, onDone }) => {
+  const [copied, setCopied] = useState(false)
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link)
+      setCopied(true)
+      toast.success('Link copied to clipboard')
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      toast.error('Could not copy automatically — please select and copy the link.')
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="text-xs bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 rounded-lg p-3">
+        {warning}
+      </div>
+      <input
+        type="text"
+        readOnly
+        value={link}
+        onFocus={(e) => e.target.select()}
+        aria-label="One-time link"
+        className={`${inputClass} font-mono text-xs`}
+      />
+      <div className="flex gap-3">
+        <button type="button" onClick={copy} className={`flex-1 ${primaryButton}`}>
+          {copied ? 'Copied!' : 'Copy link'}
+        </button>
+        <button type="button" onClick={onDone} className={`flex-1 ${secondaryButton}`}>
+          Done
+        </button>
+      </div>
+    </div>
+  )
+}
+
+const ModeTabs = ({ mode, onChange, emailLabel, linkLabel }) => (
+  <div className="flex gap-1 border border-[#c8e8e9] dark:border-neutral-700 rounded-xl p-1 mb-4">
+    {[
+      ['email', emailLabel],
+      ['link', linkLabel],
+    ].map(([key, label]) => (
+      <button
+        key={key}
+        type="button"
+        onClick={() => onChange(key)}
+        className={`flex-1 py-2 text-xs font-medium rounded-lg transition-all ${
+          mode === key
+            ? 'bg-[#0e9496] text-white'
+            : 'text-[#3d6e70] dark:text-gray-300 hover:bg-[#f0fafa] dark:hover:bg-neutral-800'
+        }`}
+      >
+        {label}
+      </button>
+    ))}
+  </div>
+)
+
 const InviteModal = ({ onClose, onDone }) => {
+  const [mode, setMode] = useState('email')
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [actionLink, setActionLink] = useState(null)
 
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true)
     setError(null)
     try {
-      await callServer('admin-invite', { body: { email, name } })
-      toast.success(`Invitation sent to ${email}`)
-      onDone()
+      const data = await callServer('admin-invite', { body: { email, name, mode } })
+      if (mode === 'link') {
+        setActionLink(data.actionLink)
+        toast.success(`Invite link created for ${data.email}`)
+        onDone({ keepOpen: true })
+      } else {
+        toast.success(`Invitation sent to ${data.email}`)
+        onDone()
+      }
     } catch (err) {
       setError(err)
     } finally {
@@ -115,16 +184,180 @@ const InviteModal = ({ onClose, onDone }) => {
   }
 
   return (
-    <Modal title="Invite member" subtitle="They'll get an email to set a password and finish their profile." onClose={onClose}>
-      <form onSubmit={submit} className="space-y-3">
-        <input className={inputClass} type="email" required placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <input className={inputClass} placeholder="Name (optional)" value={name} onChange={(e) => setName(e.target.value)} />
-        <ErrorNote error={error} />
-        <div className="flex gap-3">
-          <button type="button" onClick={onClose} className={`flex-1 ${secondaryButton}`}>Cancel</button>
-          <button type="submit" disabled={busy} className={`flex-1 ${primaryButton}`}>{busy ? 'Sending…' : 'Send invite'}</button>
+    <Modal
+      title="Invite member"
+      subtitle={
+        actionLink
+          ? `Account created for ${name.trim() || email}.`
+          : mode === 'email'
+            ? "They'll get an email to set a password and finish their profile."
+            : 'Creates their account and gives you a one-time link to send directly (no email sent).'
+      }
+      onClose={onClose}
+    >
+      {actionLink ? (
+        <CopyLinkBox
+          link={actionLink}
+          warning={`Share this one-time link only with ${name.trim() || email}. It signs them in to set their password and stops working once used.`}
+          onDone={onClose}
+        />
+      ) : (
+        <>
+          <ModeTabs
+            mode={mode}
+            onChange={(next) => { setMode(next); setError(null) }}
+            emailLabel="Send invite email"
+            linkLabel="Create invite link"
+          />
+          <form onSubmit={submit} className="space-y-3">
+            <input className={inputClass} type="email" required placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input className={inputClass} placeholder="Name (optional)" value={name} onChange={(e) => setName(e.target.value)} />
+            <ErrorNote error={error} />
+            <div className="flex gap-3">
+              <button type="button" onClick={onClose} className={`flex-1 ${secondaryButton}`}>Cancel</button>
+              <button type="submit" disabled={busy} className={`flex-1 ${primaryButton}`}>
+                {busy
+                  ? mode === 'link' ? 'Creating…' : 'Sending…'
+                  : mode === 'link' ? 'Create invite link' : 'Send invite'}
+              </button>
+            </div>
+          </form>
+        </>
+      )}
+    </Modal>
+  )
+}
+
+const ResendInviteModal = ({ member, onClose, onDone }) => {
+  const [mode, setMode] = useState('email')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [actionLink, setActionLink] = useState(null)
+
+  const submit = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const data = await callServer('admin-invite', {
+        body: { action: 'resend', profileId: member.id, mode },
+      })
+      if (mode === 'link') {
+        setActionLink(data.actionLink)
+        toast.success(`New invite link created for ${member.email}`)
+      } else {
+        toast.success(`Invitation resent to ${member.email}`)
+        onDone()
+      }
+    } catch (err) {
+      setError(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      title="Resend invite"
+      subtitle={`${member.name || 'Unnamed member'} · ${member.email}`}
+      onClose={onClose}
+    >
+      {actionLink ? (
+        <CopyLinkBox
+          link={actionLink}
+          warning={`Share this one-time link only with ${member.name || member.email}. It signs them in to set their password and stops working once used.`}
+          onDone={onDone}
+        />
+      ) : (
+        <div className="space-y-3">
+          <ModeTabs
+            mode={mode}
+            onChange={(next) => { setMode(next); setError(null) }}
+            emailLabel="Resend invite email"
+            linkLabel="Create new invite link"
+          />
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            {mode === 'email'
+              ? `Sends a fresh invitation email to ${member.email} so they can set their password.`
+              : 'Generates a fresh one-time invite link you can copy and send directly (no email sent).'}
+          </p>
+          <ErrorNote error={error} />
+          <div className="flex gap-3">
+            <button type="button" onClick={onClose} className={`flex-1 ${secondaryButton}`}>Cancel</button>
+            <button type="button" onClick={submit} disabled={busy} className={`flex-1 ${primaryButton}`}>
+              {busy
+                ? mode === 'link' ? 'Creating…' : 'Sending…'
+                : mode === 'link' ? 'Create invite link' : 'Resend email'}
+            </button>
+          </div>
         </div>
-      </form>
+      )}
+    </Modal>
+  )
+}
+
+const PasswordResetModal = ({ member, onClose }) => {
+  const [mode, setMode] = useState('email')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [actionLink, setActionLink] = useState(null)
+
+  const submit = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const data = await callServer('admin-password-reset', {
+        body: { profileId: member.id, mode },
+      })
+      if (mode === 'link') {
+        setActionLink(data.actionLink)
+        toast.success(`Password reset link created for ${member.email}`)
+      } else {
+        toast.success(`Password reset email sent to ${member.email}`)
+        onClose()
+      }
+    } catch (err) {
+      setError(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      title="Reset website password"
+      subtitle={`${member.name || 'Unnamed member'} · ${member.email}`}
+      onClose={onClose}
+    >
+      {actionLink ? (
+        <CopyLinkBox
+          link={actionLink}
+          warning={`Share this one-time link only with ${member.name || member.email}. Anyone with this link can set a new password for their website account. It can only be used once.`}
+          onDone={onClose}
+        />
+      ) : (
+        <div className="space-y-3">
+          <ModeTabs
+            mode={mode}
+            onChange={(next) => { setMode(next); setError(null) }}
+            emailLabel="Send reset email"
+            linkLabel="Create reset link"
+          />
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            {mode === 'email'
+              ? `Sends a password reset email to ${member.email}. They'll follow the link to choose a new website password.`
+              : 'Generates a one-time password reset link you can copy and send directly via text or chat (no email sent).'}
+          </p>
+          <ErrorNote error={error} />
+          <div className="flex gap-3">
+            <button type="button" onClick={onClose} className={`flex-1 ${secondaryButton}`}>Cancel</button>
+            <button type="button" onClick={submit} disabled={busy} className={`flex-1 ${primaryButton}`}>
+              {busy
+                ? mode === 'link' ? 'Creating…' : 'Sending…'
+                : mode === 'link' ? 'Create reset link' : 'Send reset email'}
+            </button>
+          </div>
+        </div>
+      )}
     </Modal>
   )
 }
@@ -368,6 +601,8 @@ export const MembersChat = () => {
   const [loadError, setLoadError] = useState(null)
   const [search, setSearch] = useState('')
   const [inviting, setInviting] = useState(false)
+  const [resendingInvite, setResendingInvite] = useState(null)
+  const [resettingPassword, setResettingPassword] = useState(null)
   const [editingRoles, setEditingRoles] = useState(null)
   const [enablingChat, setEnablingChat] = useState(null)
 
@@ -472,6 +707,27 @@ export const MembersChat = () => {
                     )}
                   </div>
 
+                  {member.email && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      <button
+                        type="button"
+                        onClick={() => setResettingPassword(member)}
+                        className="text-xs px-2.5 py-1.5 rounded-lg font-medium border border-gray-300 dark:border-neutral-600 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition-colors"
+                      >
+                        Reset password
+                      </button>
+                      {member.invitedAt && !member.lastSignInAt && (
+                        <button
+                          type="button"
+                          onClick={() => setResendingInvite(member)}
+                          className="text-xs px-2.5 py-1.5 rounded-lg font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-900/20 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
+                        >
+                          Resend invite
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <div className="mt-2 pt-2 border-t border-gray-100 dark:border-neutral-700">
                     <ChatStatus member={member} />
                     <ChatActions member={member} onEnable={() => setEnablingChat(member)} onChanged={load} />
@@ -483,7 +739,25 @@ export const MembersChat = () => {
         </ul>
       )}
 
-      {inviting && <InviteModal onClose={() => setInviting(false)} onDone={() => { setInviting(false); load() }} />}
+      {inviting && (
+        <InviteModal
+          onClose={() => setInviting(false)}
+          onDone={(opts) => { if (!opts?.keepOpen) setInviting(false); load() }}
+        />
+      )}
+      {resendingInvite && (
+        <ResendInviteModal
+          member={resendingInvite}
+          onClose={() => setResendingInvite(null)}
+          onDone={() => { setResendingInvite(null); load() }}
+        />
+      )}
+      {resettingPassword && (
+        <PasswordResetModal
+          member={resettingPassword}
+          onClose={() => setResettingPassword(null)}
+        />
+      )}
       {editingRoles && (
         <RolesModal
           member={editingRoles}

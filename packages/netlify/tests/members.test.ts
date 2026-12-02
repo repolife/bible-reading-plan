@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminMatrix } from '../lib/handlers/adminMatrix';
 import { getMemberMatrix, memberMatrixAction } from '../lib/handlers/memberMatrix';
-import { inviteMember, listMembers, setServantRoles } from '../lib/handlers/members';
-import { call, cleanupUsers, createTestUser, db, FakeProvisioner, makeDeps, trackUserId, type TestUser } from './helpers';
+import { inviteMember, listMembers, resetMemberPassword, setServantRoles } from '../lib/handlers/members';
+import { auditRows, call, cleanupUsers, createTestUser, db, FakeProvisioner, makeDeps, trackUserId, type TestUser } from './helpers';
 
 let admin: TestUser;
 let member: TestUser;
@@ -21,6 +21,7 @@ describe('authorization on every admin endpoint', () => {
     { name: 'admin-invite', fn: inviteMember, body: { email: 'x@example.test' } },
     { name: 'admin-servant-roles', fn: setServantRoles, body: { profileId: randomUUID(), roles: [] } },
     { name: 'admin-matrix', fn: adminMatrix, body: { action: 'provision', profileId: randomUUID(), localpart: 'abc' } },
+    { name: 'admin-password-reset', fn: resetMemberPassword, body: { profileId: randomUUID(), mode: 'link' } },
   ];
 
   for (const endpoint of adminEndpoints) {
@@ -128,5 +129,131 @@ describe('admin-invite', () => {
   it('rejects invalid emails', async () => {
     const res = await call(inviteMember, deps, { token: admin.token, body: { email: 'not-an-email' } });
     expect(res.status).toBe(400);
+  });
+
+  it('creates an invite link without emailing and does not audit the token', async () => {
+    const email = `invite-link-${randomUUID()}@example.test`;
+    const res = await call(inviteMember, deps, {
+      token: admin.token,
+      body: { email, name: 'Link Person', mode: 'link' },
+    });
+    expect(res.status).toBe(201);
+    trackUserId(res.body.id);
+    expect(res.body).toMatchObject({ email, profileCreated: true, mode: 'link' });
+    expect(typeof res.body.actionLink).toBe('string');
+    const inviteUrl = new URL(res.body.actionLink);
+    expect(inviteUrl.searchParams.get('type')).toBe('invite');
+    expect(inviteUrl.searchParams.get('token')).toBeTruthy();
+
+    const { data } = await db.from('profiles').select('name, is_admin').eq('id', res.body.id).single();
+    expect(data).toEqual({ name: 'Link Person', is_admin: false });
+
+    const rows = await auditRows(res.body.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ action: 'members.invite', outcome: 'success', details: { mode: 'link', profileCreated: true } });
+    expect(JSON.stringify(rows[0])).not.toContain(res.body.actionLink);
+  });
+
+  it('resends an invite by email and by link for a pending invited member', async () => {
+    const email = `pending-${randomUUID()}@example.test`;
+    const created = await call(inviteMember, deps, {
+      token: admin.token,
+      body: { email, name: 'Pending Person', mode: 'link' },
+    });
+    expect(created.status).toBe(201);
+    trackUserId(created.body.id);
+
+    const resendEmail = await call(inviteMember, deps, {
+      token: admin.token,
+      body: { action: 'resend', profileId: created.body.id, mode: 'email' },
+    });
+    expect(resendEmail.status).toBe(200);
+    expect(resendEmail.body).toEqual({ id: created.body.id, email, mode: 'email' });
+
+    const resendLink = await call(inviteMember, deps, {
+      token: admin.token,
+      body: { action: 'resend', profileId: created.body.id, mode: 'link' },
+    });
+    expect(resendLink.status).toBe(200);
+    expect(resendLink.body).toMatchObject({ id: created.body.id, email, mode: 'link' });
+    expect(typeof resendLink.body.actionLink).toBe('string');
+    const resendUrl = new URL(resendLink.body.actionLink);
+    expect(['invite', 'magiclink']).toContain(resendUrl.searchParams.get('type'));
+    expect(resendUrl.searchParams.get('token')).toBeTruthy();
+
+    const rows = await auditRows(created.body.id);
+    const resendRows = rows.filter((r) => r.action === 'members.invite_resend');
+    expect(resendRows).toHaveLength(2);
+    expect(JSON.stringify(resendRows)).not.toContain(resendLink.body.actionLink);
+  });
+
+  it('refuses to resend an invite for a member who has already signed in', async () => {
+    const res = await call(inviteMember, deps, {
+      token: admin.token,
+      body: { action: 'resend', profileId: member.id, mode: 'link' },
+    });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('already_signed_in');
+  });
+
+  it('rejects unknown mode or action on invite', async () => {
+    const badMode = await call(inviteMember, deps, {
+      token: admin.token,
+      body: { email: 'a@example.test', mode: 'sms' },
+    });
+    expect(badMode.status).toBe(400);
+
+    const badAction = await call(inviteMember, deps, {
+      token: admin.token,
+      body: { action: 'delete', profileId: member.id },
+    });
+    expect(badAction.status).toBe(400);
+  });
+});
+
+describe('admin-password-reset', () => {
+  it('sends a password reset email and audits the action', async () => {
+    const res = await call(resetMemberPassword, deps, {
+      token: admin.token,
+      body: { profileId: member.id, mode: 'email' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.body).toEqual({ id: member.id, email: member.email, mode: 'email' });
+
+    const rows = await auditRows(member.id);
+    expect(rows.some((r) => r.action === 'members.password_reset' && r.outcome === 'success' && r.details?.mode === 'email')).toBe(true);
+  });
+
+  it('generates a one-time recovery link redirecting to /reset-password and never audits the link', async () => {
+    const res = await call(resetMemberPassword, deps, {
+      token: admin.token,
+      body: { profileId: member.id, mode: 'link' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.body).toMatchObject({ id: member.id, email: member.email, mode: 'link' });
+    expect(typeof res.body.actionLink).toBe('string');
+    const recoveryUrl = new URL(res.body.actionLink);
+    expect(recoveryUrl.searchParams.get('type')).toBe('recovery');
+    expect(recoveryUrl.searchParams.get('token')).toBeTruthy();
+
+    const rows = await auditRows(member.id);
+    expect(rows.some((r) => r.action === 'members.password_reset' && r.outcome === 'success' && r.details?.mode === 'link')).toBe(true);
+    expect(JSON.stringify(rows)).not.toContain(res.body.actionLink);
+  });
+
+  it('returns 404 for an unknown member and 400 for invalid mode', async () => {
+    const missing = await call(resetMemberPassword, deps, {
+      token: admin.token,
+      body: { profileId: randomUUID(), mode: 'link' },
+    });
+    expect(missing.status).toBe(404);
+
+    const badMode = await call(resetMemberPassword, deps, {
+      token: admin.token,
+      body: { profileId: member.id, mode: 'direct' },
+    });
+    expect(badMode.status).toBe(400);
   });
 });

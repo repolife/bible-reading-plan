@@ -2,7 +2,7 @@ import React, { useEffect } from "react";
 import ReactDOM from "react-dom/client";
 import "./index.css";
 import 'react-day-picker/dist/style.css';
-import { createBrowserRouter, RouterProvider } from "react-router-dom";
+import { createBrowserRouter, RouterProvider, useLocation, useNavigate } from "react-router-dom";
 import { FilteredReadingPlan } from "@components/ReadingPlan/FilteredReadingPlan/FilteredReadingPlan";
 import { SongList } from "@components/Songs/SongList";
 import { Song } from "@components/Songs/Song";
@@ -22,6 +22,8 @@ import { useAuthStore } from "@store/useAuthStore";
 import { Outlet } from "react-router-dom";
 import { Layout } from "shared/Layout/Layout";
 import { Login } from "@components/auth/Login";
+import { ResetPassword } from "@components/auth/ResetPassword";
+import { supabase } from "@/supabaseClient";
 import { ToastContainer } from "react-toastify";
 // import * as Sentry from "@sentry/react";
 import { Signup } from "@components/auth/Signup";
@@ -38,12 +40,24 @@ const env = import.meta.env;
 // Sentry initialization removed for debugging
 
 const RootLayout = () => {
-  const { isAuthenticated } = useAuthStore();
+  const navigate = useNavigate();
+  const location = useLocation();
 
   useEffect(() => {
     // Initialize auth listener once when app starts
     useAuthStore.getState().initAuthListener();
   }, []);
+
+  useEffect(() => {
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY" && location.pathname !== "/reset-password") {
+        navigate("/reset-password", { replace: true });
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, [navigate, location.pathname]);
 
   return (
     <Layout>
@@ -85,6 +99,10 @@ const router = createBrowserRouter([
       {
         path: "login",
         element: <Login />,
+      },
+      {
+        path: "reset-password",
+        element: <ResetPassword />,
       },
       {
         path: "signup",

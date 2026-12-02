@@ -18,7 +18,7 @@ export const Nav = () => {
   const { isAuthenticated } = useAuthStore();
   const isAdmin = useProfileStore((s) => s.profile?.is_admin === true);
 
-  const hiddenPaths = ["/login", "/signup", "/profile"];
+  const hiddenPaths = ["/login", "/signup", "/profile", "/reset-password"];
   if (hiddenPaths.includes(location.pathname)) return null;
 
   const handleNav = (link) => {

@@ -24,7 +24,13 @@ export const Account = () => {
 
   useEffect(() => {
     if (user?.id) fetchAndSetUserProfile(user.id);
-  }, [user?.id]);
+  }, [user?.id, fetchAndSetUserProfile]);
+
+  useEffect(() => {
+    if (profile && !profile.has_password) {
+      setActiveTab("Password");
+    }
+  }, [profile]);
 
   const currentComponent = pages.find((p) => p.key === activeTab)?.component;
 

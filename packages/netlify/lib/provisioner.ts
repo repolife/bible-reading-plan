@@ -16,6 +16,7 @@ export interface Provisioner {
   createAccount(input: { profileId: string; localpart: string; idempotencyKey: string }): Promise<CreateAccountResult>;
   issuePassword(input: { profileId: string; userId: string }): Promise<{ password: string }>;
   setPassword(input: { profileId: string; userId: string; password: string; logoutDevices: boolean }): Promise<void>;
+  setAccountLocked(input: { profileId: string; userId: string; locked: boolean }): Promise<void>;
   sendLinkCode(input: { userId: string; code: string }): Promise<void>;
   /** Posts to the "Calendar alerts" room configured on the service. */
   announce(input: { text: string; idempotencyKey: string }): Promise<void>;
@@ -100,6 +101,16 @@ export function createHttpProvisioner(options: { baseUrl?: string; secret?: stri
         user_id: userId,
         password,
         logout_devices: logoutDevices,
+      });
+      if (status === 200) return;
+      throw new ProvisionerError(status >= 500 ? 'provisioner_unavailable' : errorCode(body, 'provisioner_rejected'));
+    },
+
+    async setAccountLocked({ profileId, userId, locked }) {
+      const { status, body } = await request('/v1/accounts/lock', {
+        profile_id: profileId,
+        user_id: userId,
+        locked,
       });
       if (status === 200) return;
       throw new ProvisionerError(status >= 500 ? 'provisioner_unavailable' : errorCode(body, 'provisioner_rejected'));

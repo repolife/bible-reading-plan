@@ -78,6 +78,19 @@ describe('provisioner HTTP client', () => {
     });
   });
 
+  it('sends profile_id, user_id, and locked flag for setAccountLocked', async () => {
+    const fetchImpl = fakeFetch(200, { ok: true, locked: true });
+    const client = createHttpProvisioner({ baseUrl: 'https://p/', secret: SECRET, fetchImpl });
+    await client.setAccountLocked({ profileId: 'p1', userId: '@a:x', locked: true });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('https://p/v1/accounts/lock');
+    expect(JSON.parse(init!.body as string)).toEqual({
+      profile_id: 'p1',
+      user_id: '@a:x',
+      locked: true,
+    });
+  });
+
   it('fails closed when not configured', async () => {
     const client = createHttpProvisioner({});
     await expect(client.createAccount({ profileId: 'p', localpart: 'a', idempotencyKey: 'k' })).rejects.toMatchObject({

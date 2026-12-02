@@ -442,6 +442,18 @@ export const ChatAccount = () => {
     );
   }
 
+  if (account.status === "disabled") {
+    return (
+      <div className="space-y-2">
+        <h3 className="font-semibold text-gray-900">Chat</h3>
+        <p className="text-sm text-gray-700">
+          Your chat account (<strong className="break-all">{account.matrixUserId}</strong>) is currently disabled.
+          Ask an admin if you need access.
+        </p>
+      </div>
+    );
+  }
+
   // An unfinished attempt must be retried with the same username.
   if (account.status !== "active" && account.origin === "provisioned" && selfSetupAllowed) {
     return (

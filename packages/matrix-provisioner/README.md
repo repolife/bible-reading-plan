@@ -82,6 +82,14 @@ Errors are `{ "error": "<code>" }`. `401` codes: `missing_signature`,
 - `logout_devices` defaults to `true`; pass `false` to keep existing sessions signed in when changing a password.
 - `403 not_managed` for any account this service did not create for that profile. `400 invalid_password` when a supplied password fails validation.
 
+### `POST /v1/accounts/lock`
+
+`{ "profile_id": "<uuid>", "user_id": "@jane.doe:…", "locked": true }`
+
+- Locks (`locked: true`) or unlocks (`locked: false`) an account created by this service for that profile via Synapse's `PUT /_synapse/admin/v2/users/:user_id`, without kicking the user from rooms.
+- Returns `200 { "ok": true, "locked": true|false }`.
+- `403 not_managed` for any account this service did not create for that profile (or any Synapse server admin). `404 user_not_found` if the user is missing or deactivated in Synapse.
+
 ### `POST /v1/link-codes`
 
 `{ "user_id": "@jane.doe:…", "code": "ABCD2345" }` → `202`. The bot opens (or

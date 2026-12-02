@@ -17,7 +17,7 @@ interface MatrixAccountRow {
   profile_id: string;
   matrix_user_id: string;
   origin: 'provisioned' | 'linked';
-  status: 'provisioning' | 'active' | 'failed' | 'link_pending';
+  status: 'provisioning' | 'active' | 'disabled' | 'failed' | 'link_pending';
   request_id: string;
   attempts: number;
   password_claimed_at: string | null;
@@ -89,6 +89,11 @@ export async function provisionAccount(deps: Deps, actorId: string, profileId: s
     if (row.status === 'active') {
       if (row.matrix_user_id === matrixUserId) return json(200, { status: 'active', matrixUserId, alreadyActive: true });
       throw new HttpError(409, 'profile_has_account', 'This member already has a Matrix account', {
+        matrixUserId: row.matrix_user_id,
+      });
+    }
+    if (row.status === 'disabled') {
+      throw new HttpError(409, 'profile_has_account', 'This member already has a disabled Matrix account. Re-enable it instead.', {
         matrixUserId: row.matrix_user_id,
       });
     }
@@ -170,7 +175,12 @@ async function startLink(deps: Deps, admin: SessionUser, body: Record<string, un
 
   const existing = await getAccountForProfile(deps, profileId);
   if (existing && !(existing.status === 'link_pending' && existing.matrix_user_id === matrixUserId)) {
-    const code = existing.status === 'active' ? 'profile_has_account' : existing.origin === 'linked' ? 'link_in_progress' : 'provisioning_in_progress';
+    const code =
+      existing.status === 'active' || existing.status === 'disabled'
+        ? 'profile_has_account'
+        : existing.origin === 'linked'
+          ? 'link_in_progress'
+          : 'provisioning_in_progress';
     throw new HttpError(409, code, 'This member already has a Matrix account or a pending request', {
       matrixUserId: existing.matrix_user_id,
     });
@@ -267,11 +277,65 @@ async function allowPasswordClaim(deps: Deps, admin: SessionUser, body: Record<s
   return json(200, { status: 'active', passwordClaimAllowed: true });
 }
 
+async function setAccountEnabled(deps: Deps, admin: SessionUser, body: Record<string, unknown>, enabled: boolean) {
+  const profileId = requireUuid(body.profileId, 'profileId');
+  const row = await getAccountForProfile(deps, profileId);
+  if (!row) throw new HttpError(404, 'not_found', 'This member does not have a chat account');
+  if (row.origin !== 'provisioned') {
+    throw new HttpError(409, 'not_managed', 'Only chat accounts created by this website can be disabled or enabled');
+  }
+  if (row.status !== 'active' && row.status !== 'disabled') {
+    throw new HttpError(409, 'invalid_status', 'Only active or disabled chat accounts can be changed');
+  }
+
+  const targetStatus = enabled ? 'active' : 'disabled';
+  const base = {
+    actorId: admin.id,
+    action: enabled ? 'matrix.enable' : 'matrix.disable',
+    targetProfileId: profileId,
+    targetMatrixUserId: row.matrix_user_id,
+  };
+
+  try {
+    await deps.provisioner.setAccountLocked({
+      profileId,
+      userId: row.matrix_user_id,
+      locked: !enabled,
+    });
+  } catch (error) {
+    const code = error instanceof ProvisionerError ? error.code : 'provisioner_error';
+    await audit(deps.db, { ...base, outcome: 'failure', details: { reason: code } });
+    throw new HttpError(
+      502,
+      code,
+      enabled ? 'Could not enable the chat account. It is safe to retry.' : 'Could not disable the chat account. It is safe to retry.',
+      { retryable: true },
+    );
+  }
+
+  const { error: dbError } = await deps.db
+    .from('matrix_accounts')
+    .update({ status: targetStatus, last_error_code: null, updated_at: deps.now().toISOString() })
+    .eq('id', row.id);
+  if (dbError) {
+    await audit(deps.db, { ...base, outcome: 'failure', details: { reason: 'db_write_failed' } });
+    throw new HttpError(502, 'db_write_failed', 'Updated Matrix server, but could not save status. Please retry.');
+  }
+
+  await audit(deps.db, { ...base, outcome: 'success', details: { previousStatus: row.status } });
+  return json(200, { status: targetStatus, matrixUserId: row.matrix_user_id });
+}
+
+const disableAccount = (deps: Deps, admin: SessionUser, body: Record<string, unknown>) => setAccountEnabled(deps, admin, body, false);
+const enableAccount = (deps: Deps, admin: SessionUser, body: Record<string, unknown>) => setAccountEnabled(deps, admin, body, true);
+
 const ACTIONS = {
   provision,
   'start-link': startLink,
   discard,
   'allow-password-claim': allowPasswordClaim,
+  disable: disableAccount,
+  enable: enableAccount,
 } as const;
 
 export async function adminMatrix(event: HandlerEvent, deps: Deps) {

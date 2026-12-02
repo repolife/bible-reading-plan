@@ -304,6 +304,83 @@ describe('POST /v1/accounts/password', () => {
   });
 });
 
+describe('POST /v1/accounts/lock', () => {
+  it('locks and unlocks an account it created', async () => {
+    await createAccount('alice');
+    const lockRes = await post('/v1/accounts/lock', { profile_id: profileA, user_id: `@alice:${SERVER}`, locked: true });
+    assert.equal(lockRes.status, 200);
+    assert.deepEqual(lockRes.body, { ok: true, locked: true });
+    assert.equal(fake.users.get(`@alice:${SERVER}`).locked, true);
+
+    const unlockRes = await post('/v1/accounts/lock', { profile_id: profileA, user_id: `@alice:${SERVER}`, locked: false });
+    assert.equal(unlockRes.status, 200);
+    assert.deepEqual(unlockRes.body, { ok: true, locked: false });
+    assert.equal(fake.users.get(`@alice:${SERVER}`).locked, false);
+    assert.deepEqual(fake.locks, [
+      { userId: `@alice:${SERVER}`, locked: true },
+      { userId: `@alice:${SERVER}`, locked: false },
+    ]);
+  });
+
+  it('validates the request body', async () => {
+    await createAccount('alice');
+    for (const body of [
+      { profile_id: 'not-a-uuid', user_id: `@alice:${SERVER}`, locked: true },
+      { profile_id: profileA, user_id: `@jared.duel:${SERVER}`, locked: true },
+      { profile_id: profileA, user_id: '@alice:matrix.org', locked: true },
+      { profile_id: profileA, user_id: `@alice:${SERVER}`, locked: 'yes' },
+      { profile_id: profileA, user_id: `@alice:${SERVER}` },
+    ]) {
+      const res = await post('/v1/accounts/lock', body);
+      assert.equal(res.status, 400);
+      assert.equal(res.body.error, 'invalid_request');
+    }
+    assert.equal(fake.locks.length, 0);
+  });
+
+  it('refuses accounts it did not create or belonging to another profile', async () => {
+    fake.seed('david', { admin: true });
+    const foreign = await post('/v1/accounts/lock', { profile_id: profileA, user_id: `@david:${SERVER}`, locked: true });
+    assert.equal(foreign.status, 403);
+    assert.equal(foreign.body.error, 'not_managed');
+
+    await createAccount('alice');
+    const wrongProfile = await post('/v1/accounts/lock', { profile_id: profileB, user_id: `@alice:${SERVER}`, locked: true });
+    assert.equal(wrongProfile.status, 403);
+    assert.equal(wrongProfile.body.error, 'not_managed');
+    assert.equal(fake.locks.length, 0);
+  });
+
+  it('refuses to lock a Synapse admin even if in state', async () => {
+    await createAccount('alice');
+    fake.users.get(`@alice:${SERVER}`).admin = true;
+    const res = await post('/v1/accounts/lock', { profile_id: profileA, user_id: `@alice:${SERVER}`, locked: true });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error, 'not_managed');
+    assert.equal(fake.locks.length, 0);
+  });
+
+  it('returns 404 if the user is missing or deactivated in Synapse', async () => {
+    await createAccount('alice');
+    fake.users.get(`@alice:${SERVER}`).deactivated = true;
+    const deactivated = await post('/v1/accounts/lock', { profile_id: profileA, user_id: `@alice:${SERVER}`, locked: true });
+    assert.equal(deactivated.status, 404);
+    assert.equal(deactivated.body.error, 'user_not_found');
+
+    fake.users.delete(`@alice:${SERVER}`);
+    const missing = await post('/v1/accounts/lock', { profile_id: profileA, user_id: `@alice:${SERVER}`, locked: true });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.error, 'user_not_found');
+  });
+
+  it('returns 502 when Synapse is down', async () => {
+    await createAccount('alice');
+    fake.down = true;
+    const res = await post('/v1/accounts/lock', { profile_id: profileA, user_id: `@alice:${SERVER}`, locked: true });
+    assert.equal(res.status, 502);
+  });
+});
+
 describe('POST /v1/link-codes', () => {
   it('DMs the code to an existing user', async () => {
     fake.seed('jared.deuel');

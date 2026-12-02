@@ -134,6 +134,27 @@ export function createProvisioner({ config, store, synapse, now = () => Date.now
     return isCustom ? { status: 200, body: { ok: true } } : { status: 200, body: { password } };
   }
 
+  async function setAccountLocked(body) {
+    const { profile_id: profileId, user_id: userId, locked } = body;
+    const localpart = localpartOf(userId, config.serverName);
+    if (!isUuid(profileId) || !localpart || typeof locked !== 'boolean') {
+      throw new ApiError(400, 'invalid_request');
+    }
+    const record = state.accounts[localpart];
+    // Only accounts this service created, for this exact profile.
+    if (record?.state !== 'created' || record.profile_id !== profileId) throw new ApiError(403, 'not_managed');
+
+    const user = await synapse.getUser(userId).catch(synapseFailure);
+    if (user instanceof ApiError) throw user;
+    if (!user.exists || user.deactivated) throw new ApiError(404, 'user_not_found');
+    if (user.admin) throw new ApiError(403, 'not_managed');
+
+    await synapse.setUserLocked(userId, locked).catch((error) => {
+      throw synapseFailure(error);
+    });
+    return { status: 200, body: { ok: true, locked } };
+  }
+
   async function sendLinkCode(body) {
     const { user_id: userId, code } = body;
     if (!localpartOf(userId, config.serverName) || typeof code !== 'string' || !/^[A-Z0-9]{8}$/.test(code)) {
@@ -187,6 +208,7 @@ export function createProvisioner({ config, store, synapse, now = () => Date.now
   const routes = {
     'POST /v1/accounts': createAccount,
     'POST /v1/accounts/password': issuePassword,
+    'POST /v1/accounts/lock': setAccountLocked,
     'POST /v1/link-codes': sendLinkCode,
     'POST /v1/announcements': announce,
   };

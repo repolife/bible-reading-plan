@@ -82,7 +82,7 @@ export function createSynapseClient({ baseUrl, registrationSharedSecret, adminTo
       if (accessToken) await call('POST', '/_matrix/client/v3/logout', { token: accessToken, body: {} }).catch(() => {});
     },
 
-    /** Returns { exists, deactivated, admin, creationTs } for a user. */
+    /** Returns { exists, deactivated, locked, admin, creationTs } for a user. */
     async getUser(userId) {
       const res = await call('GET', `/_synapse/admin/v2/users/${encodeURIComponent(userId)}`, { token: adminToken });
       if (res.status === 404) return { exists: false };
@@ -90,9 +90,19 @@ export function createSynapseClient({ baseUrl, registrationSharedSecret, adminTo
       return {
         exists: true,
         deactivated: res.body.deactivated === true || res.body.deactivated === 1,
+        locked: res.body.locked === true || res.body.locked === 1,
         admin: res.body.admin === true || res.body.admin === 1,
         creationTs: typeof res.body.creation_ts === 'number' ? res.body.creation_ts : null,
       };
+    },
+
+    /** Locks or unlocks an existing user without kicking them from rooms. */
+    async setUserLocked(userId, locked) {
+      const res = await call('PUT', `/_synapse/admin/v2/users/${encodeURIComponent(userId)}`, {
+        token: adminToken,
+        body: { locked: Boolean(locked) },
+      });
+      if (res.status !== 200) throw new SynapseError(res.status >= 500 ? 'synapse_unavailable' : 'synapse_rejected', res.status);
     },
 
     async resetPassword(userId, newPassword, { logoutDevices = true } = {}) {

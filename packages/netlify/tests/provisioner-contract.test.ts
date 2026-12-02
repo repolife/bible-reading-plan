@@ -87,6 +87,16 @@ describe('Netlify client ↔ provisioning service contract', () => {
     ).rejects.toMatchObject({ code: 'not_managed' });
   });
 
+  it('locks and unlocks managed accounts and refuses unmanaged ones', async () => {
+    await client.setAccountLocked({ profileId, userId: `@contract:${SERVER}`, locked: true });
+    expect(fake.users.get(`@contract:${SERVER}`).locked).toBe(true);
+    await client.setAccountLocked({ profileId, userId: `@contract:${SERVER}`, locked: false });
+    expect(fake.users.get(`@contract:${SERVER}`).locked).toBe(false);
+    await expect(
+      client.setAccountLocked({ profileId, userId: `@david:${SERVER}`, locked: true }),
+    ).rejects.toMatchObject({ code: 'not_managed' });
+  });
+
   it('sends link codes and reports unknown users', async () => {
     await expect(client.sendLinkCode({ userId: `@david:${SERVER}`, code: 'ABCD2345' })).resolves.toBeUndefined();
     await expect(client.sendLinkCode({ userId: `@nobody:${SERVER}`, code: 'ABCD2345' })).rejects.toMatchObject({

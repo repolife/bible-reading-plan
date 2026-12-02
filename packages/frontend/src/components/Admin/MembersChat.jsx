@@ -41,12 +41,14 @@ const ChatStatus = ({ member }) => {
   if (!m) return <span className="text-xs text-gray-400 dark:text-gray-500">Chat not enabled</span>
   const styles = {
     active: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400',
+    disabled: 'bg-gray-200 text-gray-700 dark:bg-neutral-700 dark:text-gray-300',
     provisioning: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
     failed: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400',
     link_pending: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-400',
   }
   const labels = {
     active: m.origin === 'linked' ? 'Linked' : 'Active',
+    disabled: 'Disabled',
     provisioning: 'Setting up…',
     failed: `Failed${m.lastErrorCode ? `: ${m.lastErrorCode}` : ''}`,
     link_pending: 'Waiting for code',
@@ -263,6 +265,7 @@ const EnableChatModal = ({ member, onClose, onDone }) => {
 const ChatActions = ({ member, onEnable, onChanged }) => {
   const [busy, setBusy] = useState(null)
   const [error, setError] = useState(null)
+  const [confirmingDisable, setConfirmingDisable] = useState(false)
   const m = member.matrix
 
   const run = async (label, body, success) => {
@@ -270,6 +273,7 @@ const ChatActions = ({ member, onEnable, onChanged }) => {
     setError(null)
     try {
       await callServer('admin-matrix', { body: { profileId: member.id, ...body } })
+      setConfirmingDisable(false)
       if (success) toast.success(success)
     } catch (err) {
       setError(err)
@@ -283,6 +287,8 @@ const ChatActions = ({ member, onEnable, onChanged }) => {
   const small = 'text-xs px-2.5 py-1.5 rounded-lg font-medium transition-colors disabled:opacity-50'
   const teal = `${small} bg-[#0e9496]/10 text-[#0e9496] dark:bg-[#0e9496]/20 dark:text-[#5ecfcf] hover:bg-[#0e9496] hover:text-white`
   const plain = `${small} border border-gray-300 dark:border-neutral-600 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-neutral-800`
+  const dangerOutline = `${small} border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20`
+  const dangerSolid = `${small} bg-red-600 text-white hover:bg-red-700`
 
   return (
     <div className="mt-2">
@@ -318,6 +324,41 @@ const ChatActions = ({ member, onEnable, onChanged }) => {
             className={plain}
           >
             {busy === 'allow' ? 'Saving…' : 'Issue new password'}
+          </button>
+        )}
+        {m?.status === 'active' && m.origin === 'provisioned' && (
+          confirmingDisable ? (
+            <>
+              <button
+                onClick={() => run('disable', { action: 'disable' }, `Chat disabled for ${m.userId}`)}
+                disabled={!!busy}
+                className={dangerSolid}
+              >
+                {busy === 'disable' ? 'Disabling…' : 'Confirm disable'}
+              </button>
+              <button onClick={() => setConfirmingDisable(false)} disabled={!!busy} className={plain}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => { setError(null); setConfirmingDisable(true) }}
+              disabled={!!busy}
+              title="Locks the Matrix account without removing them from rooms. You can re-enable it anytime."
+              className={dangerOutline}
+            >
+              Disable chat
+            </button>
+          )
+        )}
+        {m?.status === 'disabled' && m.origin === 'provisioned' && (
+          <button
+            onClick={() => run('enable', { action: 'enable' }, `Chat enabled for ${m.userId}`)}
+            disabled={!!busy}
+            title="Unlocks the Matrix account so the member can sign in and use chat again."
+            className={teal}
+          >
+            {busy === 'enable' ? 'Enabling…' : 'Enable chat'}
           </button>
         )}
       </div>
@@ -372,6 +413,7 @@ export const MembersChat = () => {
       m.name?.toLowerCase().includes(term) ||
       m.email?.toLowerCase().includes(term) ||
       m.matrix?.userId?.includes(term) ||
+      m.matrix?.status?.includes(term) ||
       m.servantRoles.some((r) => r.toLowerCase().includes(term))
   )
 

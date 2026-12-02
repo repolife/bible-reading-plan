@@ -548,3 +548,79 @@ describe('linking existing accounts', () => {
     expect((await startLink(mx(existing))).status).toBe(200);
   });
 });
+
+describe('disabling and re-enabling chat accounts', () => {
+  const disable = (profileId = member.id, token = admin.token) =>
+    call(adminMatrix, deps, { token, body: { action: 'disable', profileId } });
+  const enable = (profileId = member.id, token = admin.token) =>
+    call(adminMatrix, deps, { token, body: { action: 'enable', profileId } });
+
+  it('locks and unlocks a provisioned account, blocks password actions while disabled, and restores access on re-enable', async () => {
+    const name = uniq();
+    await provision(name);
+
+    const disabled = await disable();
+    expect(disabled.status).toBe(200);
+    expect(disabled.body).toEqual({ status: 'disabled', matrixUserId: mx(name) });
+    expect(await accountRow()).toMatchObject({ status: 'disabled', password_claim_allowed: true });
+    expect(provisioner.accounts.get(name)?.locked).toBe(true);
+
+    // Member cannot collect or change password while disabled.
+    expect((await call(memberMatrixAction, deps, { token: member.token, body: { action: 'claim-password' } })).status).toBe(409);
+    expect(
+      (await call(memberMatrixAction, deps, { token: member.token, body: { action: 'set-password', password: 'Valid-Passphrase-2026!' } }))
+        .status,
+    ).toBe(409);
+    // Admin cannot issue password claim or discard or re-provision a disabled account.
+    expect((await call(adminMatrix, deps, { token: admin.token, body: { action: 'allow-password-claim', profileId: member.id } })).status).toBe(409);
+    expect((await call(adminMatrix, deps, { token: admin.token, body: { action: 'discard', profileId: member.id } })).status).toBe(409);
+    expect((await provision(name)).status).toBe(409);
+
+    const enabled = await enable();
+    expect(enabled.status).toBe(200);
+    expect(enabled.body).toEqual({ status: 'active', matrixUserId: mx(name) });
+    expect(await accountRow()).toMatchObject({ status: 'active', password_claim_allowed: true });
+    expect(provisioner.accounts.get(name)?.locked).toBe(false);
+
+    // Unclaimed password can now be collected after re-enabling.
+    expect((await call(memberMatrixAction, deps, { token: member.token, body: { action: 'claim-password' } })).status).toBe(200);
+
+    const rows = await auditRows(member.id);
+    expect(rows.filter((r) => r.action === 'matrix.disable' || r.action === 'matrix.enable').map((r) => [r.action, r.outcome])).toEqual([
+      ['matrix.disable', 'success'],
+      ['matrix.enable', 'success'],
+    ]);
+  });
+
+  it('refuses non-admins, missing accounts, linked accounts, and non-active attempts', async () => {
+    expect((await disable(member.id, member.token)).status).toBe(403);
+    expect((await disable()).status).toBe(404);
+
+    // Failed provisioning attempt cannot be disabled.
+    provisioner.failNextCreate = 'before';
+    await provision(uniq());
+    expect((await disable()).status).toBe(409);
+    await call(adminMatrix, deps, { token: admin.token, body: { action: 'discard', profileId: member.id } });
+
+    // Linked (pre-existing) account cannot be disabled.
+    const existing = uniq();
+    provisioner.seedExisting(existing);
+    await startLink(mx(existing));
+    const code = provisioner.linkCodes.at(-1)!.code;
+    await call(memberMatrixAction, deps, { token: member.token, body: { action: 'confirm-link', code } });
+    const res = await disable();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('not_managed');
+    expect(provisioner.lockUpdates).toHaveLength(0);
+  });
+
+  it('leaves DB status unchanged and reports retryable 502 when the provisioner fails', async () => {
+    await provision(uniq());
+    provisioner.failNextLock = 'provisioner_unavailable';
+    const res = await disable();
+    expect(res.status).toBe(502);
+    expect(res.body.retryable).toBe(true);
+    expect((await accountRow())!.status).toBe('active');
+    expect((await auditRows(member.id)).at(-1)).toMatchObject({ action: 'matrix.disable', outcome: 'failure' });
+  });
+});

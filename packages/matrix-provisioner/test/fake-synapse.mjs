@@ -8,9 +8,10 @@ import { createServer } from 'node:http';
  */
 export async function startFakeSynapse({ sharedSecret, adminToken, serverName }) {
   const fake = {
-    users: new Map(), // userId -> { admin, deactivated, creationTs, password }
+    users: new Map(), // userId -> { admin, deactivated, locked, creationTs, password }
     registrations: [],
     resets: [],
+    locks: [],
     logouts: [],
     rooms: new Map(), // roomId -> { invite, messages, forbidden }
     down: false,
@@ -21,6 +22,7 @@ export async function startFakeSynapse({ sharedSecret, adminToken, serverName })
       fake.users.set(`@${localpart}:${serverName}`, {
         admin: false,
         deactivated: false,
+        locked: false,
         creationTs: Math.floor(Date.now() / 1000) - 86_400,
         password: 'existing',
         ...extra,
@@ -63,6 +65,7 @@ export async function startFakeSynapse({ sharedSecret, adminToken, serverName })
         fake.users.set(userId, {
           admin: Boolean(body.admin),
           deactivated: false,
+          locked: false,
           creationTs: Math.floor(Date.now() / 1000),
           password: body.password,
         });
@@ -82,7 +85,22 @@ export async function startFakeSynapse({ sharedSecret, adminToken, serverName })
       if ((match = /^\/_synapse\/admin\/v2\/users\/(.+)$/.exec(path)) && req.method === 'GET') {
         const user = fake.users.get(decodeURIComponent(match[1]));
         if (!user) return send(res, 404, { errcode: 'M_NOT_FOUND' });
-        return send(res, 200, { admin: user.admin, deactivated: user.deactivated, creation_ts: user.creationTs });
+        return send(res, 200, {
+          admin: user.admin,
+          deactivated: user.deactivated,
+          locked: user.locked,
+          creation_ts: user.creationTs,
+        });
+      }
+      if ((match = /^\/_synapse\/admin\/v2\/users\/(.+)$/.exec(path)) && req.method === 'PUT') {
+        const userId = decodeURIComponent(match[1]);
+        const user = fake.users.get(userId);
+        if (!user) return send(res, 404, { errcode: 'M_NOT_FOUND' });
+        if (typeof body.locked === 'boolean') {
+          user.locked = body.locked;
+          fake.locks.push({ userId, locked: body.locked });
+        }
+        return send(res, 200, { name: userId, locked: user.locked });
       }
       if ((match = /^\/_synapse\/admin\/v1\/reset_password\/(.+)$/.exec(path))) {
         const userId = decodeURIComponent(match[1]);

@@ -118,9 +118,10 @@ export async function call(
 
 // In-memory stand-in for packages/matrix-provisioner with the same contract.
 export class FakeProvisioner implements Provisioner {
-  accounts = new Map<string, { profileId: string | null; managed: boolean }>();
+  accounts = new Map<string, { profileId: string | null; managed: boolean; locked?: boolean }>();
   passwords: string[] = [];
   passwordUpdates: { userId: string; password: string; logoutDevices: boolean }[] = [];
+  lockUpdates: { userId: string; locked: boolean }[] = [];
   linkCodes: { userId: string; code: string }[] = [];
   announcements: { text: string; idempotencyKey: string }[] = [];
   createCalls = 0;
@@ -128,6 +129,7 @@ export class FakeProvisioner implements Provisioner {
   // 'before' = fail without creating; 'after' = create, then lose the response.
   failNextCreate: 'before' | 'after' | null = null;
   failNextPassword = false;
+  failNextLock: string | null = null;
   failNextLinkCode: string | null = null;
   failNextAnnounce: string | null = null;
 
@@ -185,6 +187,19 @@ export class FakeProvisioner implements Provisioner {
     const account = this.accounts.get(localpart);
     if (!account?.managed || account.profileId !== profileId) throw new ProvisionerError('not_managed');
     this.passwordUpdates.push({ userId, password, logoutDevices });
+  }
+
+  async setAccountLocked({ profileId, userId, locked }: { profileId: string; userId: string; locked: boolean }) {
+    if (this.failNextLock) {
+      const reason = this.failNextLock;
+      this.failNextLock = null;
+      throw new ProvisionerError(reason);
+    }
+    const localpart = userId.slice(1, userId.indexOf(':'));
+    const account = this.accounts.get(localpart);
+    if (!account?.managed || account.profileId !== profileId) throw new ProvisionerError('not_managed');
+    account.locked = locked;
+    this.lockUpdates.push({ userId, locked });
   }
 
   async sendLinkCode({ userId, code }: { userId: string; code: string }) {

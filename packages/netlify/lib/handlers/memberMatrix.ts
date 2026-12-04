@@ -4,7 +4,7 @@ import { audit } from '../audit';
 import { requireUser, type SessionUser } from '../auth';
 import type { Deps } from '../deps';
 import { HttpError, json, parseJsonBody } from '../http';
-import { MATRIX_CLIENT_URL } from '../matrix';
+import { localpartFromName, MATRIX_CLIENT_URL, MATRIX_SERVER_NAME, validateLocalpart } from '../matrix';
 import { ProvisionerError } from '../provisioner';
 import { hashLinkCode, provisionAccount } from './adminMatrix';
 
@@ -31,6 +31,18 @@ async function wasInvited(deps: Deps, user: SessionUser) {
   return !error && Boolean(data.user?.invited_at);
 }
 
+// Members do not choose their chat username: it is their name as first.last.
+// Returns null when the name does not make a valid username, so an admin has
+// to choose one.
+async function assignedLocalpart(deps: Deps, user: SessionUser) {
+  const { data, error } = await deps.db.from('profiles').select('name').eq('id', user.id).maybeSingle();
+  if (error) throw new HttpError(502, 'db_read_failed', 'Could not load your profile');
+  const check = validateLocalpart(localpartFromName(data?.name));
+  return check.ok ? check.localpart : null;
+}
+
+const localpartOf = (matrixUserId: string) => matrixUserId.slice(1, -`:${MATRIX_SERVER_NAME}`.length);
+
 export async function getMemberMatrix(event: HandlerEvent, deps: Deps) {
   const user = await requireUser(event, deps.db);
   const account = await getOwnAccount(deps, user);
@@ -44,6 +56,7 @@ export async function getMemberMatrix(event: HandlerEvent, deps: Deps) {
   return json(200, {
     homeserver: MATRIX_CLIENT_URL,
     selfSetupAllowed,
+    assignedUsername: selfSetupAllowed && !account ? await assignedLocalpart(deps, user) : null,
     account: account
       ? {
           matrixUserId: account.matrix_user_id,
@@ -60,8 +73,10 @@ export async function getMemberMatrix(event: HandlerEvent, deps: Deps) {
   });
 }
 
-// The account is always created for the caller; a profileId in the body is ignored.
-async function setup(deps: Deps, user: SessionUser, body: Record<string, unknown>) {
+// The account is always created for the caller, with the username assigned
+// from their name; a profileId or localpart in the body is ignored. Only an
+// admin can give a member a different username.
+async function setup(deps: Deps, user: SessionUser) {
   if (!(await wasInvited(deps, user))) {
     await audit(deps.db, {
       actorId: user.id,
@@ -72,7 +87,20 @@ async function setup(deps: Deps, user: SessionUser, body: Record<string, unknown
     });
     throw new HttpError(403, 'self_setup_not_allowed', 'Ask an admin to set up chat for your account');
   }
-  return provisionAccount(deps, user.id, user.id, body.localpart, 'matrix.self_setup');
+  // A retry of an unfinished attempt keeps the username it started with.
+  const account = await getOwnAccount(deps, user);
+  const localpart = account ? localpartOf(account.matrix_user_id) : await assignedLocalpart(deps, user);
+  if (!localpart) {
+    await audit(deps.db, {
+      actorId: user.id,
+      action: 'matrix.self_setup',
+      outcome: 'denied',
+      targetProfileId: user.id,
+      details: { reason: 'no_assigned_username' },
+    });
+    throw new HttpError(409, 'username_needs_admin', 'Ask an admin to set up chat for your account');
+  }
+  return provisionAccount(deps, user.id, user.id, localpart, 'matrix.self_setup');
 }
 
 async function claimPassword(deps: Deps, user: SessionUser) {
@@ -213,7 +241,7 @@ async function confirmLink(deps: Deps, user: SessionUser, body: Record<string, u
 export async function memberMatrixAction(event: HandlerEvent, deps: Deps) {
   const user = await requireUser(event, deps.db);
   const body = parseJsonBody(event);
-  if (body.action === 'setup') return setup(deps, user, body);
+  if (body.action === 'setup') return setup(deps, user);
   if (body.action === 'claim-password') return claimPassword(deps, user);
   if (body.action === 'set-password') return setPassword(deps, user, body);
   if (body.action === 'confirm-link') return confirmLink(deps, user, body);

@@ -331,16 +331,20 @@ describe('self-service password set/change', () => {
 });
 
 describe('self-serve setup', () => {
-  const setup = (user: TestUser, localpart: string, extra: Record<string, unknown> = {}) =>
-    call(memberMatrixAction, deps, { token: user.token, body: { action: 'setup', localpart, ...extra } });
+  const setup = (user: TestUser, extra: Record<string, unknown> = {}) =>
+    call(memberMatrixAction, deps, { token: user.token, body: { action: 'setup', ...extra } });
   const status = (user: TestUser) => call(getMemberMatrix, deps, { token: user.token });
+  // An invited member whose name gives a username no other test uses.
+  const invite = async () => {
+    const name = uniq();
+    return { invited: await createTestUser({ invited: true, name: `Test ${name}` }), name: `test.${name}` };
+  };
 
   it('lets an invited member create their own ordinary account and collect a password', async () => {
-    const invited = await createTestUser({ invited: true });
-    expect((await status(invited)).body).toMatchObject({ selfSetupAllowed: true, account: null });
+    const { invited, name } = await invite();
+    expect((await status(invited)).body).toMatchObject({ selfSetupAllowed: true, assignedUsername: name, account: null });
 
-    const name = uniq();
-    const res = await setup(invited, name);
+    const res = await setup(invited);
     expect(res.status).toBe(201);
     expect(res.body).toEqual({ status: 'active', matrixUserId: mx(name) });
     expect(provisioner.accounts.get(name)).toEqual({ profileId: invited.id, managed: true });
@@ -361,8 +365,8 @@ describe('self-serve setup', () => {
   });
 
   it('refuses a member who was not invited by an admin and creates nothing', async () => {
-    expect((await status(member)).body.selfSetupAllowed).toBe(false);
-    const res = await setup(member, uniq());
+    expect((await status(member)).body).toMatchObject({ selfSetupAllowed: false, assignedUsername: null });
+    const res = await setup(member);
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('self_setup_not_allowed');
     expect(provisioner.createCalls).toBe(0);
@@ -373,58 +377,64 @@ describe('self-serve setup', () => {
   });
 
   it('requires a signed-in user', async () => {
-    const res = await call(memberMatrixAction, deps, { body: { action: 'setup', localpart: uniq() } });
+    const res = await call(memberMatrixAction, deps, { body: { action: 'setup' } });
     expect(res.status).toBe(401);
     expect(provisioner.createCalls).toBe(0);
   });
 
   it('only ever creates the account for the caller, whatever profileId is sent', async () => {
-    const invited = await createTestUser({ invited: true });
-    const name = uniq();
-    expect((await setup(invited, name, { profileId: member.id })).status).toBe(201);
+    const { invited, name } = await invite();
+    expect((await setup(invited, { profileId: member.id })).status).toBe(201);
     expect(await accountRow(invited.id)).toMatchObject({ matrix_user_id: mx(name) });
     expect(await accountRow(member.id)).toBeNull();
     expect(provisioner.accounts.get(name)!.profileId).toBe(invited.id);
   });
 
-  it('applies the same username rules as admin provisioning', async () => {
-    const invited = await createTestUser({ invited: true });
-    for (const [localpart, error] of [['Uppercase', 'invalid_username'], ['admin', 'reserved_username'], ['jared.duel', 'blocked_username']]) {
-      const res = await setup(invited, localpart);
-      expect(res.status).toBe(400);
-      expect(res.body.error).toBe(error);
-    }
-    expect(provisioner.createCalls).toBe(0);
+  it('assigns the username from the member\'s name and ignores one they send', async () => {
+    const { invited, name } = await invite();
+    const chosen = uniq();
+    const res = await setup(invited, { localpart: chosen });
+    expect(res.status).toBe(201);
+    expect(res.body.matrixUserId).toBe(mx(name));
+    expect(provisioner.accounts.has(chosen)).toBe(false);
   });
 
-  it('never adopts an existing Matrix account, and lets the member choose again', async () => {
-    const invited = await createTestUser({ invited: true });
-    const taken = uniq();
-    provisioner.seedExisting(taken);
-    const res = await setup(invited, taken);
+  it.each(['Al', 'Admin', 'Jared Duel', '李雷'])('leaves a member named %s to an admin', async (name) => {
+    const invited = await createTestUser({ invited: true, name });
+    expect((await status(invited)).body).toMatchObject({ selfSetupAllowed: true, assignedUsername: null });
+    const res = await setup(invited);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('username_needs_admin');
+    expect(provisioner.createCalls).toBe(0);
+    expect(await accountRow(invited.id)).toBeNull();
+  });
+
+  it('never adopts an existing Matrix account, and leaves the member to an admin', async () => {
+    const { invited, name } = await invite();
+    provisioner.seedExisting(name);
+    const res = await setup(invited);
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('username_taken');
     expect(await accountRow(invited.id)).toBeNull();
-    expect((await setup(invited, uniq())).status).toBe(201);
+    // An admin can still give them a different username.
+    expect((await provision(uniq(), invited.id)).status).toBe(201);
   });
 
   it('allows one account per member', async () => {
-    const invited = await createTestUser({ invited: true });
-    expect((await setup(invited, uniq())).status).toBe(201);
-    const res = await setup(invited, uniq());
-    expect(res.status).toBe(409);
-    expect(res.body.error).toBe('profile_has_account');
+    const { invited } = await invite();
+    expect((await setup(invited)).status).toBe(201);
+    expect((await setup(invited)).status).toBe(200);
     expect(provisioner.accounts.size).toBe(1);
   });
 
-  it('retries an unfinished attempt with the same username', async () => {
-    const invited = await createTestUser({ invited: true });
-    const name = uniq();
+  it('retries an unfinished attempt with the username it started with, even after a rename', async () => {
+    const { invited, name } = await invite();
     provisioner.failNextCreate = 'after';
-    expect((await setup(invited, name)).status).toBe(502);
+    expect((await setup(invited)).status).toBe(502);
     expect(await accountRow(invited.id)).toMatchObject({ status: 'failed' });
-    expect((await setup(invited, name)).status).toBe(200);
-    expect(await accountRow(invited.id)).toMatchObject({ status: 'active', password_claim_allowed: true });
+    await db.from('profiles').update({ name: `Renamed ${uniq()}` }).eq('id', invited.id);
+    expect((await setup(invited)).status).toBe(200);
+    expect(await accountRow(invited.id)).toMatchObject({ matrix_user_id: mx(name), status: 'active', password_claim_allowed: true });
     expect(provisioner.accounts.size).toBe(1);
   });
 });

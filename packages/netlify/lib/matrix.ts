@@ -40,6 +40,22 @@ export function validateLocalpart(raw: unknown): LocalpartCheck {
   return { ok: true, localpart };
 }
 
+// The username a member gets when they set up chat themselves: their name as
+// first.last. Mirrors suggestLocalpart in the frontend, which admins use as a
+// starting point when they choose a username.
+export const localpartFromName = (name: unknown) =>
+  (typeof name === 'string' ? name : '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, '.')
+    .replace(/[^a-z0-9._-]/g, '')
+    .replace(/[._-]{2,}/g, '.')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 32)
+    .replace(/[._-]+$/, '');
+
 export const toMatrixUserId = (localpart: string) => `@${localpart}:${MATRIX_SERVER_NAME}`;
 
 export function parseMatrixUserId(raw: unknown): LocalpartCheck {

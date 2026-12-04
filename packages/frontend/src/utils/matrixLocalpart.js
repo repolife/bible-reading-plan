@@ -26,4 +26,5 @@ export const suggestLocalpart = (name) =>
     .replace(/[^a-z0-9._-]/g, "")
     .replace(/[._-]{2,}/g, ".")
     .replace(/^[._-]+|[._-]+$/g, "")
-    .slice(0, 32);
+    .slice(0, 32)
+    .replace(/[._-]+$/, "");

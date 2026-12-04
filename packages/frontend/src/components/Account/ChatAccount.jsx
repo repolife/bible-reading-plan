@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { callServer } from "@/utils/serverApi";
-import { MATRIX_SERVER, checkLocalpart, suggestLocalpart } from "@/utils/matrixLocalpart";
-import { useProfileStore } from "@store/useProfileStore";
+import { MATRIX_SERVER } from "@/utils/matrixLocalpart";
 
 const button =
   "w-full py-2.5 rounded-lg bg-[#0e9496] text-white text-sm font-medium hover:bg-[#0c7c7e] transition-colors disabled:opacity-50";
@@ -101,75 +100,89 @@ const PasswordInput = ({ id, label, value, onChange, showHint }) => {
   );
 };
 
-// Opens Element X with our server already chosen, so nobody types a homeserver.
+// Opens Element X with our account provider already chosen, so nobody types it.
 const elementXLink = (matrixUserId) =>
   `https://mobile.element.io/element?account_provider=${matrixUserId.slice(matrixUserId.indexOf(":") + 1)}&login_hint=${encodeURIComponent(`mxid:${matrixUserId}`)}`;
 
-const SignInSteps = ({ homeserver, matrixUserId }) => (
-  <div className="space-y-3">
-    <a href={elementXLink(matrixUserId)} target="_blank" rel="noreferrer" className={`${button} block text-center`}>
-      Open chat in Element X
-    </a>
-    <p className="text-xs text-gray-500">
-      On your phone, this opens the Element X app with our server already chosen. Enter your password when it asks.
-    </p>
-    <p className="text-sm font-medium text-gray-900">On a computer, or the button didn&apos;t work?</p>
-    <ol className="list-decimal pl-5 text-sm text-gray-700 space-y-1">
-      <li>
-        Open Element (<a className="text-[#0e9496] underline" href="https://app.element.io" target="_blank" rel="noreferrer">app.element.io</a> or the Element app) and choose <strong>Sign in</strong>.
-      </li>
-      <li>
-        Next to the homeserver, choose <strong>Edit</strong> and enter <strong>{homeserver}</strong>.
-      </li>
-      <li>
-        Username: <strong>{matrixUserId.slice(1, matrixUserId.indexOf(":"))}</strong>
-      </li>
-    </ol>
-  </div>
-);
+const link = "text-[#0e9496] underline";
+const steps = "list-decimal pl-5 text-sm text-gray-700 space-y-1";
 
-const SETUP_ERRORS = {
-  username_taken: "That username is taken. Try another.",
-  matrix_id_in_use: "That username is taken. Try another.",
+// The wording follows each app's own screens: Element X on a phone asks for
+// an "account provider", Element on a computer asks for a "homeserver". Both
+// take the same address.
+const SignInSteps = ({ matrixUserId }) => {
+  const username = matrixUserId.slice(1, matrixUserId.indexOf(":"));
+  const accountProvider = matrixUserId.slice(matrixUserId.indexOf(":") + 1);
+  return (
+    <div className="space-y-3">
+      <a href={elementXLink(matrixUserId)} target="_blank" rel="noreferrer" className={`${button} block text-center`}>
+        Open chat in Element X
+      </a>
+      <p className="text-xs text-gray-500">
+        On your phone, this opens the Element X app with our account provider already filled in. Enter your password when it asks.
+        Don&apos;t have the app? Get Element X for{" "}
+        <a className={link} href="https://apps.apple.com/app/element-x-secure-chat-call/id1631335820" target="_blank" rel="noreferrer">iPhone</a>{" "}
+        or{" "}
+        <a className={link} href="https://play.google.com/store/apps/details?id=io.element.android.x" target="_blank" rel="noreferrer">Android</a>.
+      </p>
+
+      <p className="text-sm font-medium text-gray-900">Button didn&apos;t work? Sign in on your phone</p>
+      <CopyRow label="Account provider" value={accountProvider} />
+      <ol className={steps}>
+        <li>
+          Open the <strong>Element X</strong> app and tap <strong>Sign in manually</strong>.
+        </li>
+        <li>
+          On the screen titled <strong>Enter your account provider</strong>, type the account provider shown above and tap <strong>Continue</strong>. It can take a few seconds.
+        </li>
+        <li>
+          Enter your username, <strong>{username}</strong>, and your chat password.
+        </li>
+      </ol>
+      <p className="text-xs text-gray-500">
+        If Element X says it couldn&apos;t reach the account provider, check the spelling. Leave out <strong>https://</strong> and any spaces.
+      </p>
+
+      <p className="text-sm font-medium text-gray-900">Sign in on a computer</p>
+      <ol className={steps}>
+        <li>
+          Open <a className={link} href="https://app.element.io" target="_blank" rel="noreferrer">app.element.io</a> and choose <strong>Sign in</strong>.
+        </li>
+        <li>
+          Next to <strong>Homeserver</strong>, choose <strong>Edit</strong> and enter <strong>{accountProvider}</strong>. Homeserver is this app&apos;s name for the account provider.
+        </li>
+        <li>
+          Enter your username, <strong>{username}</strong>, and your chat password.
+        </li>
+      </ol>
+    </div>
+  );
 };
 
-const SetupForm = ({ defaultName, busy, error, onSubmit }) => {
-  const [localpart, setLocalpart] = useState(() => suggestLocalpart(defaultName));
+const SETUP_ERRORS = {
+  username_taken: "That chat username is already in use. Ask an admin to set up chat for you.",
+  matrix_id_in_use: "That chat username is already in use. Ask an admin to set up chat for you.",
+};
+
+// Members don't choose their chat username: the server assigns it from their
+// name. Only an admin can give someone a different one.
+const SetupForm = ({ username, busy, error, onSubmit }) => {
   const [password, setPassword] = useState("");
-  const localpartError = checkLocalpart(localpart);
   const passwordError = checkPassword(password);
   const submit = (e) => {
     e.preventDefault();
-    onSubmit(localpart, password);
+    onSubmit(password);
   };
   return (
     <form onSubmit={submit} className="space-y-3">
       <h3 className="font-semibold text-gray-900">Set up chat</h3>
-      <p className="text-sm text-gray-700">
-        Choose a username and password for chat. Most people use their name, like <strong>jane.doe</strong>. The username can&apos;t be changed later.
-      </p>
+      <p className="text-sm text-gray-700">Choose a password for chat. Your chat username is made from your name.</p>
       <div className="space-y-1">
-        <label htmlFor="chat-setup-username" className="text-xs font-medium text-gray-700">
-          Chat username
-        </label>
-        <input
-          id="chat-setup-username"
-          value={localpart}
-          onChange={(e) => setLocalpart(e.target.value)}
-          placeholder="jane.doe"
-          aria-label="Chat username"
-          autoCapitalize="none"
-          autoComplete="username"
-          spellCheck={false}
-          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#0e9496] focus:border-transparent"
-        />
-        {localpartError ? (
-          <p className="text-xs text-red-600">{localpartError}</p>
-        ) : (
-          <p className="text-xs text-gray-500">
-            Your chat ID: <strong className="break-all">@{localpart}:{MATRIX_SERVER}</strong>
-          </p>
-        )}
+        <p className="text-xs font-medium text-gray-700">Chat username</p>
+        <p className="text-sm bg-[#f0fafa] rounded-lg px-3 py-2 break-all">{username}</p>
+        <p className="text-xs text-gray-500">
+          Your chat ID: <strong className="break-all">@{username}:{MATRIX_SERVER}</strong>. Need a different username? Ask an admin before you continue. It can&apos;t be changed later.
+        </p>
       </div>
       <PasswordInput
         id="chat-setup-password"
@@ -179,7 +192,7 @@ const SetupForm = ({ defaultName, busy, error, onSubmit }) => {
         showHint={password.length > 0}
       />
       {error && <p role="alert" className="text-sm text-red-600">{SETUP_ERRORS[error.code] || error.message}</p>}
-      <button type="submit" disabled={busy || !!localpartError || !!passwordError} className={button}>
+      <button type="submit" disabled={busy || !!passwordError} className={button}>
         {busy ? "Creating your account…" : "Create my chat account"}
       </button>
     </form>
@@ -250,7 +263,6 @@ export const ChatAccount = () => {
   const [passwordSaved, setPasswordSaved] = useState(false);
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState(null);
-  const { profile } = useProfileStore();
 
   const load = useCallback(async () => {
     try {
@@ -298,7 +310,7 @@ export const ChatAccount = () => {
       });
       if (!mounted.current) return true;
       if (showSignInCard) {
-        setIssued({ matrixUserId: res.matrixUserId, homeserver: res.homeserver, password, chosen: true });
+        setIssued({ matrixUserId: res.matrixUserId, password, chosen: true });
       } else {
         setChangingPassword(false);
         setPasswordSaved(true);
@@ -314,18 +326,18 @@ export const ChatAccount = () => {
   };
 
   // Creates the account, then sets the member's chosen password in the same step.
-  const setup = async (localpart, password) => {
+  const setup = async (password) => {
     setBusy(true);
     setError(null);
     try {
-      await callServer("member-matrix", { body: { action: "setup", localpart } });
+      await callServer("member-matrix", { body: { action: "setup" } });
       if (!mounted.current) return;
       if (password) {
         const res = await callServer("member-matrix", {
           body: { action: "set-password", password, logoutDevices: false },
         });
         if (!mounted.current) return;
-        setIssued({ matrixUserId: res.matrixUserId, homeserver: res.homeserver, password, chosen: true });
+        setIssued({ matrixUserId: res.matrixUserId, password, chosen: true });
       }
       load();
     } catch (err) {
@@ -362,7 +374,7 @@ export const ChatAccount = () => {
     );
   }
 
-  const { account, pendingLink, homeserver, selfSetupAllowed } = status;
+  const { account, pendingLink, selfSetupAllowed, assignedUsername } = status;
 
   if (issued) {
     return (
@@ -385,7 +397,7 @@ export const ChatAccount = () => {
         </div>
         <CopyRow label="Matrix ID" value={issued.matrixUserId} />
         <CopyRow label="Password" value={issued.password} />
-        <SignInSteps homeserver={issued.homeserver} matrixUserId={issued.matrixUserId} />
+        <SignInSteps matrixUserId={issued.matrixUserId} />
         <button onClick={() => setIssued(null)} className={secondaryButton}>
           {issued.chosen ? "Done" : "I've saved it"}
         </button>
@@ -427,8 +439,8 @@ export const ChatAccount = () => {
     );
   }
 
-  if (!account && selfSetupAllowed) {
-    return <SetupForm defaultName={profile?.name} busy={busy} error={error} onSubmit={setup} />;
+  if (!account && selfSetupAllowed && assignedUsername) {
+    return <SetupForm username={assignedUsername} busy={busy} error={error} onSubmit={setup} />;
   }
 
   if (!account || account.status === "link_pending") {
@@ -464,7 +476,7 @@ export const ChatAccount = () => {
         </p>
         {error && <p role="alert" className="text-sm text-red-600">{error.message}</p>}
         <button
-          onClick={() => setup(account.matrixUserId.slice(1, account.matrixUserId.indexOf(":")))}
+          onClick={() => setup()}
           disabled={busy}
           className={button}
         >
@@ -546,7 +558,7 @@ export const ChatAccount = () => {
           )}
         </div>
       )}
-      <SignInSteps homeserver={homeserver} matrixUserId={account.matrixUserId} />
+      <SignInSteps matrixUserId={account.matrixUserId} />
     </div>
   );
 };

@@ -499,15 +499,18 @@ const ChatActions = ({ member, onEnable, onChanged }) => {
   const [busy, setBusy] = useState(null)
   const [error, setError] = useState(null)
   const [confirmingDisable, setConfirmingDisable] = useState(false)
+  const [confirmingReactivate, setConfirmingReactivate] = useState(false)
   const m = member.matrix
 
   const run = async (label, body, success) => {
     setBusy(label)
     setError(null)
     try {
-      await callServer('admin-matrix', { body: { profileId: member.id, ...body } })
+      const data = await callServer('admin-matrix', { body: { profileId: member.id, ...body } })
       setConfirmingDisable(false)
-      if (success) toast.success(success)
+      setConfirmingReactivate(false)
+      const msg = typeof success === 'function' ? success(data) : success
+      if (msg) toast.success(msg)
     } catch (err) {
       setError(err)
     } finally {
@@ -593,6 +596,37 @@ const ChatActions = ({ member, onEnable, onChanged }) => {
           >
             {busy === 'enable' ? 'Enabling…' : 'Enable chat'}
           </button>
+        )}
+        {(m?.status === 'active' || m?.status === 'disabled') && m.origin === 'provisioned' && (
+          confirmingReactivate ? (
+            <>
+              <button
+                onClick={() =>
+                  run('reactivate', { action: 'reactivate' }, (data) =>
+                    data?.alreadyActive
+                      ? `${m.userId} was already active; member can now set a new chat password`
+                      : `${m.userId} reactivated — remember to re-invite them to chat rooms`
+                  )
+                }
+                disabled={!!busy}
+                className={teal}
+              >
+                {busy === 'reactivate' ? 'Reactivating…' : 'Confirm reactivate'}
+              </button>
+              <button onClick={() => setConfirmingReactivate(false)} disabled={!!busy} className={plain}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => { setError(null); setConfirmingDisable(false); setConfirmingReactivate(true) }}
+              disabled={!!busy}
+              title="Restores a deactivated Matrix account on Synapse and lets the member set a new chat password under Account → Chat."
+              className={plain}
+            >
+              Reactivate chat
+            </button>
+          )
         )}
       </div>
       {error && (

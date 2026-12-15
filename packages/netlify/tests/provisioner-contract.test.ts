@@ -117,6 +117,18 @@ describe('Netlify client ↔ provisioning service contract', () => {
     ).rejects.toMatchObject({ code: 'not_managed' });
   });
 
+  it('reactivates deactivated managed accounts and refuses unmanaged ones', async () => {
+    fake.users.get(`@contract:${SERVER}`).deactivated = true;
+    const res = await client.reactivateAccount({ profileId, userId: `@contract:${SERVER}` });
+    expect(res).toEqual({ alreadyActive: false });
+    expect(fake.users.get(`@contract:${SERVER}`).deactivated).toBe(false);
+    const again = await client.reactivateAccount({ profileId, userId: `@contract:${SERVER}` });
+    expect(again).toEqual({ alreadyActive: true });
+    await expect(
+      client.reactivateAccount({ profileId, userId: `@david:${SERVER}` }),
+    ).rejects.toMatchObject({ code: 'not_managed' });
+  });
+
   it('sends link codes and reports unknown users', async () => {
     await expect(client.sendLinkCode({ userId: `@david:${SERVER}`, code: 'ABCD2345' })).resolves.toBeUndefined();
     await expect(client.sendLinkCode({ userId: `@nobody:${SERVER}`, code: 'ABCD2345' })).rejects.toMatchObject({

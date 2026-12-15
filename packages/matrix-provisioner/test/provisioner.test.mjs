@@ -442,6 +442,79 @@ describe('POST /v1/accounts/lock', () => {
   });
 });
 
+describe('POST /v1/accounts/reactivate', () => {
+  it('reactivates a deactivated managed account and sets a fresh password', async () => {
+    await createAccount('alice');
+    fake.users.get(`@alice:${SERVER}`).deactivated = true;
+    fake.users.get(`@alice:${SERVER}`).locked = true;
+    fake.users.get(`@alice:${SERVER}`).password = '';
+
+    const res = await post('/v1/accounts/reactivate', { profile_id: profileA, user_id: `@alice:${SERVER}` });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { ok: true, already_active: false });
+    assert.equal(fake.users.get(`@alice:${SERVER}`).deactivated, false);
+    assert.equal(fake.users.get(`@alice:${SERVER}`).locked, false);
+    assert.ok(fake.users.get(`@alice:${SERVER}`).password.length > 0);
+    assert.deepEqual(fake.reactivations, [{ userId: `@alice:${SERVER}`, deactivated: false, hasPassword: true }]);
+    // Never log or return the throwaway password.
+    assert.equal(res.body.password, undefined);
+    assert.ok(!logs.join('\n').includes(fake.users.get(`@alice:${SERVER}`).password));
+  });
+
+  it('is idempotent when the managed account is already active', async () => {
+    await createAccount('alice');
+    const res = await post('/v1/accounts/reactivate', { profile_id: profileA, user_id: `@alice:${SERVER}` });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { ok: true, already_active: true });
+    assert.equal(fake.reactivations.length, 0);
+  });
+
+  it('validates the request body', async () => {
+    await createAccount('alice');
+    for (const body of [
+      { profile_id: 'not-a-uuid', user_id: `@alice:${SERVER}` },
+      { profile_id: profileA, user_id: `@jared.duel:${SERVER}` },
+      { profile_id: profileA, user_id: '@alice:matrix.org' },
+    ]) {
+      const res = await post('/v1/accounts/reactivate', body);
+      assert.equal(res.status, 400);
+      assert.equal(res.body.error, 'invalid_request');
+    }
+    assert.equal(fake.reactivations.length, 0);
+  });
+
+  it('refuses accounts it did not create, wrong profile, or Synapse admins', async () => {
+    fake.seed('david', { deactivated: true });
+    const foreign = await post('/v1/accounts/reactivate', { profile_id: profileA, user_id: `@david:${SERVER}` });
+    assert.equal(foreign.status, 403);
+    assert.equal(foreign.body.error, 'not_managed');
+
+    await createAccount('alice');
+    fake.users.get(`@alice:${SERVER}`).deactivated = true;
+    const wrongProfile = await post('/v1/accounts/reactivate', { profile_id: profileB, user_id: `@alice:${SERVER}` });
+    assert.equal(wrongProfile.status, 403);
+    assert.equal(wrongProfile.body.error, 'not_managed');
+
+    fake.users.get(`@alice:${SERVER}`).admin = true;
+    const adminRes = await post('/v1/accounts/reactivate', { profile_id: profileA, user_id: `@alice:${SERVER}` });
+    assert.equal(adminRes.status, 403);
+    assert.equal(adminRes.body.error, 'not_managed');
+    assert.equal(fake.reactivations.length, 0);
+  });
+
+  it('returns 404 if the user is missing in Synapse and 502 when Synapse is down', async () => {
+    await createAccount('alice');
+    fake.users.delete(`@alice:${SERVER}`);
+    const missing = await post('/v1/accounts/reactivate', { profile_id: profileA, user_id: `@alice:${SERVER}` });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.error, 'user_not_found');
+
+    fake.down = true;
+    const down = await post('/v1/accounts/reactivate', { profile_id: profileA, user_id: `@alice:${SERVER}` });
+    assert.equal(down.status, 502);
+  });
+});
+
 describe('POST /v1/link-codes', () => {
   it('DMs the code to an existing user', async () => {
     fake.seed('jared.deuel');

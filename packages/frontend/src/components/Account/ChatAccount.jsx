@@ -500,13 +500,7 @@ export const ChatAccount = () => {
     <div className="space-y-4">
       <h3 className="font-semibold text-gray-900">Chat</h3>
       <CopyRow label="Your Matrix ID" value={account.matrixUserId} />
-      {account.origin === "linked" ? (
-        <p className="text-sm text-gray-700">
-          This chat account is linked to your website account. Sign in with your existing password. To change it, sign in at{" "}
-          <a className="text-[#0e9496] underline" href="https://app.element.io" target="_blank" rel="noreferrer">app.element.io</a>{" "}
-          and open <strong>Settings → General</strong>.
-        </p>
-      ) : account.passwordClaimAllowed ? (
+      {account.origin === "provisioned" && account.passwordClaimAllowed ? (
         <div className="space-y-3">
           <p className="text-sm text-gray-700">Your chat account is ready. Choose a password to sign in to Element X.</p>
           <SetPasswordForm
@@ -524,9 +518,14 @@ export const ChatAccount = () => {
         </div>
       ) : (
         <div className="space-y-3">
+          {account.origin === "linked" && (
+            <p className="text-sm text-gray-700">
+              This chat account is linked to your website account. Forgot your chat password or signing in on another device? You can set a new one below without signing out your phone.
+            </p>
+          )}
           {passwordSaved && (
             <div role="status" className="text-xs bg-emerald-50 text-emerald-800 rounded-lg p-3">
-              Your chat password has been updated. Use your new password next time you sign in to Element X.
+              Your chat password has been updated. Use your new password next time you sign in to Element X or Element Desktop.
             </div>
           )}
           {changingPassword ? (

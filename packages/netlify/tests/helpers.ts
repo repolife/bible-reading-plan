@@ -118,7 +118,7 @@ export async function call(
 
 // In-memory stand-in for packages/matrix-provisioner with the same contract.
 export class FakeProvisioner implements Provisioner {
-  accounts = new Map<string, { profileId: string | null; managed: boolean; locked?: boolean; deactivated?: boolean }>();
+  accounts = new Map<string, { profileId: string | null; managed: boolean; locked?: boolean; deactivated?: boolean; admin?: boolean }>();
   passwords: string[] = [];
   passwordUpdates: { userId: string; password: string; logoutDevices: boolean }[] = [];
   lockUpdates: { userId: string; locked: boolean }[] = [];
@@ -135,8 +135,8 @@ export class FakeProvisioner implements Provisioner {
   failNextLinkCode: string | null = null;
   failNextAnnounce: string | null = null;
 
-  seedExisting(localpart: string) {
-    this.accounts.set(localpart, { profileId: null, managed: false });
+  seedExisting(localpart: string, extra: { admin?: boolean } = {}) {
+    this.accounts.set(localpart, { profileId: null, managed: false, ...extra });
   }
 
   async createAccount({ profileId, localpart, idempotencyKey }: { profileId: string; localpart: string; idempotencyKey: string }) {
@@ -180,14 +180,31 @@ export class FakeProvisioner implements Provisioner {
     return { password };
   }
 
-  async setPassword({ profileId, userId, password, logoutDevices }: { profileId: string; userId: string; password: string; logoutDevices: boolean }) {
+  async setPassword({
+    profileId,
+    userId,
+    password,
+    logoutDevices,
+    allowLinked,
+  }: {
+    profileId: string;
+    userId: string;
+    password: string;
+    logoutDevices: boolean;
+    allowLinked?: boolean;
+  }) {
     if (this.failNextPassword) {
       this.failNextPassword = false;
       throw new ProvisionerError('provisioner_unavailable');
     }
     const localpart = userId.slice(1, userId.indexOf(':'));
     const account = this.accounts.get(localpart);
-    if (!account?.managed || account.profileId !== profileId) throw new ProvisionerError('not_managed');
+    if (!account) throw new ProvisionerError('user_not_found');
+    if (account.managed) {
+      if (account.profileId !== profileId) throw new ProvisionerError('not_managed');
+    } else if (!allowLinked || account.admin) {
+      throw new ProvisionerError('not_managed');
+    }
     this.passwordUpdates.push({ userId, password, logoutDevices });
   }
 

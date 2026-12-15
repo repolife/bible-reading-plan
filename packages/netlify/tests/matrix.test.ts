@@ -306,7 +306,7 @@ describe('self-service password set/change', () => {
     expect(provisioner.passwordUpdates).toHaveLength(0);
   });
 
-  it('refuses linked (pre-existing) accounts and members without a chat account', async () => {
+  it('lets a verified linked (non-admin) member change their own password, while still refusing unlinked members and Matrix admins', async () => {
     expect((await setPw(member, 'Valid-Passphrase-2026!')).status).toBe(409);
 
     const existing = uniq();
@@ -316,9 +316,18 @@ describe('self-service password set/change', () => {
     await call(memberMatrixAction, deps, { token: member.token, body: { action: 'confirm-link', code } });
 
     const res = await setPw(member, 'Valid-Passphrase-2026!');
-    expect(res.status).toBe(409);
-    expect(res.body.error).toBe('not_managed');
-    expect(provisioner.passwordUpdates).toHaveLength(0);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, matrixUserId: mx(existing) });
+    expect(provisioner.passwordUpdates).toEqual([
+      { userId: mx(existing), password: 'Valid-Passphrase-2026!', logoutDevices: false },
+    ]);
+
+    // A linked Matrix server admin still cannot change their password via the website.
+    provisioner.accounts.get(existing)!.admin = true;
+    const adminRes = await setPw(member, 'Another-Passphrase-2026!');
+    expect(adminRes.status).toBe(403);
+    expect(adminRes.body.error).toBe('not_managed');
+    expect(provisioner.passwordUpdates).toHaveLength(1);
   });
 
   it('preserves password_claim_allowed when the provisioner fails', async () => {

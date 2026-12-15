@@ -114,18 +114,36 @@ export function createProvisioner({ config, store, synapse, now = () => Date.now
   }
 
   async function issuePassword(body) {
-    const { profile_id: profileId, user_id: userId, password: customPassword, logout_devices: logoutDevices } = body;
+    const {
+      profile_id: profileId,
+      user_id: userId,
+      password: customPassword,
+      logout_devices: logoutDevices,
+      allow_linked: allowLinked,
+    } = body;
     const localpart = localpartOf(userId, config.serverName);
     if (!isUuid(profileId) || !localpart) throw new ApiError(400, 'invalid_request');
     if (logoutDevices !== undefined && typeof logoutDevices !== 'boolean') throw new ApiError(400, 'invalid_request');
+    if (allowLinked !== undefined && typeof allowLinked !== 'boolean') throw new ApiError(400, 'invalid_request');
     const isCustom = customPassword !== undefined;
     if (isCustom) {
       const invalid = checkPassword(customPassword);
       if (invalid) throw new ApiError(400, invalid);
     }
     const record = state.accounts[localpart];
-    // Only accounts this service created, for this exact profile.
-    if (record?.state !== 'created' || record.profile_id !== profileId) throw new ApiError(403, 'not_managed');
+    if (record) {
+      // Accounts created by this service can only ever be touched for their own profile.
+      if (record.state !== 'created' || record.profile_id !== profileId) throw new ApiError(403, 'not_managed');
+    } else if (allowLinked === true && isCustom) {
+      // Pre-existing accounts linked on the website: never touch Synapse admins
+      // or missing/deactivated users.
+      const user = await synapse.getUser(userId).catch(synapseFailure);
+      if (user instanceof ApiError) throw user;
+      if (!user.exists || user.deactivated) throw new ApiError(404, 'user_not_found');
+      if (user.admin) throw new ApiError(403, 'not_managed');
+    } else {
+      throw new ApiError(403, 'not_managed');
+    }
 
     const password = isCustom ? customPassword : generatePassword();
     await synapse.resetPassword(userId, password, { logoutDevices: logoutDevices ?? true }).catch((error) => {

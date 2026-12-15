@@ -90,6 +90,14 @@ Errors are `{ "error": "<code>" }`. `401` codes: `missing_signature`,
 - Returns `200 { "ok": true, "locked": true|false }`.
 - `403 not_managed` for any account this service did not create for that profile (or any Synapse server admin). `404 user_not_found` if the user is missing or deactivated in Synapse.
 
+### `POST /v1/accounts/reactivate`
+
+`{ "profile_id": "<uuid>", "user_id": "@jane.doe:…" }`
+
+- Reactivates a deactivated account created by this service for that profile via Synapse's `PUT /_synapse/admin/v2/users/:user_id` (`deactivated: false`, `locked: false`, and a throwaway random password that is never returned or logged).
+- Returns `200 { "ok": true, "already_active": true|false }`.
+- `403 not_managed` for any account this service did not create for that profile (or any Synapse server admin). `404 user_not_found` if the user does not exist in Synapse.
+
 ### `POST /v1/link-codes`
 
 `{ "user_id": "@jane.doe:…", "code": "ABCD2345" }` → `202`. The bot opens (or

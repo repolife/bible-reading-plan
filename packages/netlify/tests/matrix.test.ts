@@ -634,3 +634,57 @@ describe('disabling and re-enabling chat accounts', () => {
     expect((await auditRows(member.id)).at(-1)).toMatchObject({ action: 'matrix.disable', outcome: 'failure' });
   });
 });
+
+describe('reactivating deactivated chat accounts', () => {
+  const reactivate = (profileId = member.id, token = admin.token) =>
+    call(adminMatrix, deps, { token, body: { action: 'reactivate', profileId } });
+
+  it('reactivates a deactivated provisioned account, enables password claim, and audits it', async () => {
+    const name = uniq();
+    await provision(name);
+    // Simulate member previously claiming password and later deactivating on Synapse.
+    await call(memberMatrixAction, deps, { token: member.token, body: { action: 'claim-password' } });
+    expect((await accountRow())!.password_claim_allowed).toBe(false);
+    provisioner.accounts.get(name)!.deactivated = true;
+
+    const res = await reactivate();
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      status: 'active',
+      matrixUserId: mx(name),
+      passwordClaimAllowed: true,
+      alreadyActive: false,
+    });
+    expect(provisioner.accounts.get(name)?.deactivated).toBe(false);
+    expect(await accountRow()).toMatchObject({ status: 'active', password_claim_allowed: true });
+
+    // Member can immediately collect a new password after reactivation.
+    expect((await call(memberMatrixAction, deps, { token: member.token, body: { action: 'claim-password' } })).status).toBe(200);
+
+    expect((await auditRows(member.id)).some((r) => r.action === 'matrix.reactivate' && r.outcome === 'success')).toBe(true);
+  });
+
+  it('refuses non-admins, missing accounts, linked accounts, and failed attempts', async () => {
+    expect((await reactivate(member.id, member.token)).status).toBe(403);
+    expect((await reactivate()).status).toBe(404);
+
+    const existing = uniq();
+    provisioner.seedExisting(existing);
+    await startLink(mx(existing));
+    const code = provisioner.linkCodes.at(-1)!.code;
+    await call(memberMatrixAction, deps, { token: member.token, body: { action: 'confirm-link', code } });
+    const linkedRes = await reactivate();
+    expect(linkedRes.status).toBe(409);
+    expect(linkedRes.body.error).toBe('not_managed');
+    expect(provisioner.reactivations).toHaveLength(0);
+  });
+
+  it('reports retryable 502 and audits failure when the provisioner fails', async () => {
+    await provision(uniq());
+    provisioner.failNextReactivate = 'provisioner_unavailable';
+    const res = await reactivate();
+    expect(res.status).toBe(502);
+    expect(res.body.retryable).toBe(true);
+    expect((await auditRows(member.id)).at(-1)).toMatchObject({ action: 'matrix.reactivate', outcome: 'failure' });
+  });
+});

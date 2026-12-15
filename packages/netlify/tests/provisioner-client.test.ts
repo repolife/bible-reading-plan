@@ -91,6 +91,19 @@ describe('provisioner HTTP client', () => {
     });
   });
 
+  it('sends profile_id and user_id for reactivateAccount', async () => {
+    const fetchImpl = fakeFetch(200, { ok: true, already_active: false });
+    const client = createHttpProvisioner({ baseUrl: 'https://p/', secret: SECRET, fetchImpl });
+    const result = await client.reactivateAccount({ profileId: 'p1', userId: '@a:x' });
+    expect(result).toEqual({ alreadyActive: false });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('https://p/v1/accounts/reactivate');
+    expect(JSON.parse(init!.body as string)).toEqual({
+      profile_id: 'p1',
+      user_id: '@a:x',
+    });
+  });
+
   it('fails closed when not configured', async () => {
     const client = createHttpProvisioner({});
     await expect(client.createAccount({ profileId: 'p', localpart: 'a', idempotencyKey: 'k' })).rejects.toMatchObject({

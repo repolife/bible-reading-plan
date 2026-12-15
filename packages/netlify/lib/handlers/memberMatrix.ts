@@ -141,8 +141,8 @@ async function claimPassword(deps: Deps, user: SessionUser) {
 
 async function setPassword(deps: Deps, user: SessionUser, body: Record<string, unknown>) {
   const account = await getOwnAccount(deps, user);
-  if (!account || account.status !== 'active' || account.origin !== 'provisioned') {
-    throw new HttpError(409, 'not_managed', 'You can only set a password for a chat account created here.');
+  if (!account || account.status !== 'active' || (account.origin !== 'provisioned' && account.origin !== 'linked')) {
+    throw new HttpError(409, 'not_managed', 'You can only set a password for an active chat account.');
   }
   const password = body.password;
   if (typeof password !== 'string' || password.length < MIN_CHAT_PASSWORD_LENGTH) {
@@ -156,6 +156,7 @@ async function setPassword(deps: Deps, user: SessionUser, body: Record<string, u
   }
 
   const logoutDevices = body.logoutDevices === true;
+  const allowLinked = account.origin === 'linked';
   const base = { actorId: user.id, action: 'matrix.password_set', targetProfileId: user.id, targetMatrixUserId: account.matrix_user_id };
 
   try {
@@ -164,10 +165,14 @@ async function setPassword(deps: Deps, user: SessionUser, body: Record<string, u
       userId: account.matrix_user_id,
       password,
       logoutDevices,
+      allowLinked,
     });
   } catch (error) {
     const reason = error instanceof ProvisionerError ? error.code : 'provisioner_error';
     await audit(deps.db, { ...base, outcome: 'failure', details: { reason, logoutDevices } });
+    if (reason === 'not_managed') {
+      throw new HttpError(403, 'not_managed', 'This chat account password cannot be changed from the website.');
+    }
     throw new HttpError(502, reason, 'Could not update your chat password. Please try again.', { retryable: true });
   }
 

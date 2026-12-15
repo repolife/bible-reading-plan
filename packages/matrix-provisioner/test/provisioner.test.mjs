@@ -302,6 +302,67 @@ describe('POST /v1/accounts/password', () => {
       assert.equal(res.status, 400);
     }
   });
+
+  it('sets a caller-chosen password for a linked non-admin account when allow_linked is true', async () => {
+    fake.seed('kristine.vargas');
+    const res = await post('/v1/accounts/password', {
+      profile_id: profileA,
+      user_id: `@kristine.vargas:${SERVER}`,
+      password: 'Linked-Password-2026!',
+      logout_devices: false,
+      allow_linked: true,
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { ok: true });
+    assert.equal(fake.users.get(`@kristine.vargas:${SERVER}`).password, 'Linked-Password-2026!');
+    assert.deepEqual(fake.resets, [{ userId: `@kristine.vargas:${SERVER}`, logoutDevices: false }]);
+    assert.ok(!logs.join('\n').includes('Linked-Password-2026!'));
+  });
+
+  it('refuses Synapse admins, wrong-profile managed accounts, missing/deactivated users, and generated passwords even with allow_linked', async () => {
+    fake.seed('david', { admin: true });
+    const adminRes = await post('/v1/accounts/password', {
+      profile_id: profileA,
+      user_id: `@david:${SERVER}`,
+      password: 'Linked-Password-2026!',
+      allow_linked: true,
+    });
+    assert.equal(adminRes.status, 403);
+    assert.equal(adminRes.body.error, 'not_managed');
+
+    await createAccount('alice');
+    const wrongProfile = await post('/v1/accounts/password', {
+      profile_id: profileB,
+      user_id: `@alice:${SERVER}`,
+      password: 'Linked-Password-2026!',
+      allow_linked: true,
+    });
+    assert.equal(wrongProfile.status, 403);
+    assert.equal(wrongProfile.body.error, 'not_managed');
+
+    fake.seed('kristine.vargas');
+    const noCustomPassword = await post('/v1/accounts/password', {
+      profile_id: profileA,
+      user_id: `@kristine.vargas:${SERVER}`,
+      allow_linked: true,
+    });
+    assert.equal(noCustomPassword.status, 403);
+    assert.equal(noCustomPassword.body.error, 'not_managed');
+
+    fake.seed('gone', { deactivated: true });
+    for (const localpart of ['nobody', 'gone']) {
+      const missing = await post('/v1/accounts/password', {
+        profile_id: profileA,
+        user_id: `@${localpart}:${SERVER}`,
+        password: 'Linked-Password-2026!',
+        allow_linked: true,
+      });
+      assert.equal(missing.status, 404);
+      assert.equal(missing.body.error, 'user_not_found');
+    }
+
+    assert.equal(fake.resets.length, 0);
+  });
 });
 
 describe('POST /v1/accounts/lock', () => {

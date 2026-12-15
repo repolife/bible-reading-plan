@@ -73,7 +73,7 @@ describe('Netlify client ↔ provisioning service contract', () => {
     await expect(client.issuePassword({ profileId, userId: `@david:${SERVER}` })).rejects.toMatchObject({ code: 'not_managed' });
   });
 
-  it('sets a caller-chosen password without logging out devices when requested', async () => {
+  it('sets a caller-chosen password without logging out devices when requested, including linked non-admins', async () => {
     await client.setPassword({
       profileId,
       userId: `@contract:${SERVER}`,
@@ -84,6 +84,26 @@ describe('Netlify client ↔ provisioning service contract', () => {
     expect(fake.resets.at(-1)).toEqual({ userId: `@contract:${SERVER}`, logoutDevices: false });
     await expect(
       client.setPassword({ profileId, userId: `@david:${SERVER}`, password: 'Chosen-Password-2026!', logoutDevices: false }),
+    ).rejects.toMatchObject({ code: 'not_managed' });
+
+    fake.seed('kristine');
+    await client.setPassword({
+      profileId,
+      userId: `@kristine:${SERVER}`,
+      password: 'Linked-Password-2026!',
+      logoutDevices: false,
+      allowLinked: true,
+    });
+    expect(fake.users.get(`@kristine:${SERVER}`).password).toBe('Linked-Password-2026!');
+    fake.seed('sysadmin', { admin: true });
+    await expect(
+      client.setPassword({
+        profileId,
+        userId: `@sysadmin:${SERVER}`,
+        password: 'Linked-Password-2026!',
+        logoutDevices: false,
+        allowLinked: true,
+      }),
     ).rejects.toMatchObject({ code: 'not_managed' });
   });
 

@@ -15,7 +15,7 @@ export type CreateAccountResult =
 export interface Provisioner {
   createAccount(input: { profileId: string; localpart: string; idempotencyKey: string }): Promise<CreateAccountResult>;
   issuePassword(input: { profileId: string; userId: string }): Promise<{ password: string }>;
-  setPassword(input: { profileId: string; userId: string; password: string; logoutDevices: boolean }): Promise<void>;
+  setPassword(input: { profileId: string; userId: string; password: string; logoutDevices: boolean; allowLinked?: boolean }): Promise<void>;
   setAccountLocked(input: { profileId: string; userId: string; locked: boolean }): Promise<void>;
   sendLinkCode(input: { userId: string; code: string }): Promise<void>;
   /** Posts to the "Calendar alerts" room configured on the service. */
@@ -95,12 +95,13 @@ export function createHttpProvisioner(options: { baseUrl?: string; secret?: stri
       throw new ProvisionerError(status >= 500 ? 'provisioner_unavailable' : errorCode(body, 'provisioner_rejected'));
     },
 
-    async setPassword({ profileId, userId, password, logoutDevices }) {
+    async setPassword({ profileId, userId, password, logoutDevices, allowLinked }) {
       const { status, body } = await request('/v1/accounts/password', {
         profile_id: profileId,
         user_id: userId,
         password,
         logout_devices: logoutDevices,
+        ...(allowLinked ? { allow_linked: true } : {}),
       });
       if (status === 200) return;
       throw new ProvisionerError(status >= 500 ? 'provisioner_unavailable' : errorCode(body, 'provisioner_rejected'));

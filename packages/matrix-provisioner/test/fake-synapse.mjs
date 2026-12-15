@@ -12,6 +12,7 @@ export async function startFakeSynapse({ sharedSecret, adminToken, serverName })
     registrations: [],
     resets: [],
     locks: [],
+    reactivations: [],
     logouts: [],
     rooms: new Map(), // roomId -> { invite, messages, forbidden }
     down: false,
@@ -100,7 +101,12 @@ export async function startFakeSynapse({ sharedSecret, adminToken, serverName })
           user.locked = body.locked;
           fake.locks.push({ userId, locked: body.locked });
         }
-        return send(res, 200, { name: userId, locked: user.locked });
+        if (typeof body.deactivated === 'boolean') {
+          user.deactivated = body.deactivated;
+          if (typeof body.password === 'string') user.password = body.password;
+          fake.reactivations.push({ userId, deactivated: body.deactivated, hasPassword: typeof body.password === 'string' && body.password.length > 0 });
+        }
+        return send(res, 200, { name: userId, locked: user.locked, deactivated: user.deactivated });
       }
       if ((match = /^\/_synapse\/admin\/v1\/reset_password\/(.+)$/.exec(path))) {
         const userId = decodeURIComponent(match[1]);

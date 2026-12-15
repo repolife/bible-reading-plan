@@ -329,6 +329,50 @@ async function setAccountEnabled(deps: Deps, admin: SessionUser, body: Record<st
 const disableAccount = (deps: Deps, admin: SessionUser, body: Record<string, unknown>) => setAccountEnabled(deps, admin, body, false);
 const enableAccount = (deps: Deps, admin: SessionUser, body: Record<string, unknown>) => setAccountEnabled(deps, admin, body, true);
 
+async function reactivateAccount(deps: Deps, admin: SessionUser, body: Record<string, unknown>) {
+  const profileId = requireUuid(body.profileId, 'profileId');
+  const row = await getAccountForProfile(deps, profileId);
+  if (!row) throw new HttpError(404, 'not_found', 'This member does not have a chat account');
+  if (row.origin !== 'provisioned') {
+    throw new HttpError(409, 'not_managed', 'Only chat accounts created by this website can be reactivated');
+  }
+  if (row.status !== 'active' && row.status !== 'disabled') {
+    throw new HttpError(409, 'invalid_status', 'Only active or disabled chat accounts can be reactivated');
+  }
+
+  const base = {
+    actorId: admin.id,
+    action: 'matrix.reactivate',
+    targetProfileId: profileId,
+    targetMatrixUserId: row.matrix_user_id,
+  };
+
+  let alreadyActive = false;
+  try {
+    const result = await deps.provisioner.reactivateAccount({
+      profileId,
+      userId: row.matrix_user_id,
+    });
+    alreadyActive = result.alreadyActive;
+  } catch (error) {
+    const code = error instanceof ProvisionerError ? error.code : 'provisioner_error';
+    await audit(deps.db, { ...base, outcome: 'failure', details: { reason: code } });
+    throw new HttpError(502, code, 'Could not reactivate the chat account. It is safe to retry.', { retryable: true });
+  }
+
+  const { error: dbError } = await deps.db
+    .from('matrix_accounts')
+    .update({ status: 'active', password_claim_allowed: true, last_error_code: null, updated_at: deps.now().toISOString() })
+    .eq('id', row.id);
+  if (dbError) {
+    await audit(deps.db, { ...base, outcome: 'failure', details: { reason: 'db_write_failed' } });
+    throw new HttpError(502, 'db_write_failed', 'Reactivated on Matrix server, but could not save status. Please retry.');
+  }
+
+  await audit(deps.db, { ...base, outcome: 'success', details: { previousStatus: row.status, alreadyActive } });
+  return json(200, { status: 'active', matrixUserId: row.matrix_user_id, passwordClaimAllowed: true, alreadyActive });
+}
+
 const ACTIONS = {
   provision,
   'start-link': startLink,
@@ -336,6 +380,7 @@ const ACTIONS = {
   'allow-password-claim': allowPasswordClaim,
   disable: disableAccount,
   enable: enableAccount,
+  reactivate: reactivateAccount,
 } as const;
 
 export async function adminMatrix(event: HandlerEvent, deps: Deps) {

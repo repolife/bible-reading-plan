@@ -118,10 +118,11 @@ export async function call(
 
 // In-memory stand-in for packages/matrix-provisioner with the same contract.
 export class FakeProvisioner implements Provisioner {
-  accounts = new Map<string, { profileId: string | null; managed: boolean; locked?: boolean }>();
+  accounts = new Map<string, { profileId: string | null; managed: boolean; locked?: boolean; deactivated?: boolean }>();
   passwords: string[] = [];
   passwordUpdates: { userId: string; password: string; logoutDevices: boolean }[] = [];
   lockUpdates: { userId: string; locked: boolean }[] = [];
+  reactivations: { userId: string }[] = [];
   linkCodes: { userId: string; code: string }[] = [];
   announcements: { text: string; idempotencyKey: string }[] = [];
   createCalls = 0;
@@ -130,6 +131,7 @@ export class FakeProvisioner implements Provisioner {
   failNextCreate: 'before' | 'after' | null = null;
   failNextPassword = false;
   failNextLock: string | null = null;
+  failNextReactivate: string | null = null;
   failNextLinkCode: string | null = null;
   failNextAnnounce: string | null = null;
 
@@ -200,6 +202,22 @@ export class FakeProvisioner implements Provisioner {
     if (!account?.managed || account.profileId !== profileId) throw new ProvisionerError('not_managed');
     account.locked = locked;
     this.lockUpdates.push({ userId, locked });
+  }
+
+  async reactivateAccount({ profileId, userId }: { profileId: string; userId: string }) {
+    if (this.failNextReactivate) {
+      const reason = this.failNextReactivate;
+      this.failNextReactivate = null;
+      throw new ProvisionerError(reason);
+    }
+    const localpart = userId.slice(1, userId.indexOf(':'));
+    const account = this.accounts.get(localpart);
+    if (!account?.managed || account.profileId !== profileId) throw new ProvisionerError('not_managed');
+    const alreadyActive = !account.deactivated && !account.locked;
+    account.deactivated = false;
+    account.locked = false;
+    if (!alreadyActive) this.reactivations.push({ userId });
+    return { alreadyActive };
   }
 
   async sendLinkCode({ userId, code }: { userId: string; code: string }) {

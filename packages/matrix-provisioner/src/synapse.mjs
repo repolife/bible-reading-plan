@@ -105,6 +105,15 @@ export function createSynapseClient({ baseUrl, registrationSharedSecret, adminTo
       if (res.status !== 200) throw new SynapseError(res.status >= 500 ? 'synapse_unavailable' : 'synapse_rejected', res.status);
     },
 
+    /** Reactivates a deactivated user (clears deactivated + locked and sets a fresh password). */
+    async reactivateUser(userId, password) {
+      const res = await call('PUT', `/_synapse/admin/v2/users/${encodeURIComponent(userId)}`, {
+        token: adminToken,
+        body: { deactivated: false, locked: false, password },
+      });
+      if (res.status !== 200) throw new SynapseError(res.status >= 500 ? 'synapse_unavailable' : 'synapse_rejected', res.status);
+    },
+
     async resetPassword(userId, newPassword, { logoutDevices = true } = {}) {
       const res = await call('POST', `/_synapse/admin/v1/reset_password/${encodeURIComponent(userId)}`, {
         token: adminToken,

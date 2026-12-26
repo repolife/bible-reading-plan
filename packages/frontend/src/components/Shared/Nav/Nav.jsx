@@ -30,7 +30,7 @@ export const Nav = () => {
   };
 
   return (
-    <div className="bg-[#0e9496] px-5 h-14 flex items-center justify-between shrink-0">
+    <div className="bg-[#0e9496] px-5 h-14 flex items-center justify-between shrink-0 print:hidden">
       <span className="text-white font-bold text-lg">Fellowship 🕎</span>
 
       <div className="flex items-center gap-1">

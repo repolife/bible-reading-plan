@@ -3,8 +3,10 @@ import youVersion from "data/youversion.json";
 
 export const ReadingItem = ({ passage }) => {
   const preparedPassage = useMemo(() => {
-    const words = passage.split(" ");
-    const chapter = words[words.length - 1];
+    if (!passage) return null;
+    const words = passage.trim().split(" ");
+    const chapterPart = words[words.length - 1];
+    const chapter = chapterPart.split(":")[0];
     const parsedBook = words.slice(0, -1).join(" ");
     const filteredBook = youVersion.filter((b) => b.name === parsedBook);
     return { parsedBook, filteredBook, chapter };

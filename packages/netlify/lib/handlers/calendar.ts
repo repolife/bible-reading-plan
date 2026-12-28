@@ -57,6 +57,16 @@ export async function calendarFeed(event: HandlerEvent, deps: Deps): Promise<Han
   if (!profile) return text(404, 'Calendar not found');
   const restrictToTeenOnly = profile.is_admin !== true && profile.calendar_access !== 'all';
 
+  let teenEventTypeIds: Set<string> | null = null;
+  if (restrictToTeenOnly) {
+    const { data: teenTypes, error: typesError } = await deps.db
+      .from('event_types')
+      .select('id')
+      .eq('visible_to_teen_only', true);
+    if (typesError) return text(503, 'Calendar temporarily unavailable');
+    teenEventTypeIds = new Set((teenTypes ?? []).map((t: { id: string }) => t.id));
+  }
+
   const since = new Date(deps.now().getTime() - FEED_HISTORY_DAYS * 24 * 60 * 60 * 1000).toISOString();
   // The API returns at most FEED_PAGE_SIZE rows per request, so page through
   // everything rather than serving a silently truncated calendar.
@@ -65,7 +75,7 @@ export async function calendarFeed(event: HandlerEvent, deps: Deps): Promise<Han
     const { data: page, error: eventsError } = await deps.db
       .from('family_calendar')
       .select(
-        'id, event_title, event_description, event_start, event_end, all_day, location, food_theme, cancelled_at, sequence, visible_to_teen_only, family_groups(family_last_name), event_types(visible_to_teen_only)',
+        'id, event_title, event_description, event_start, event_end, all_day, location, food_theme, cancelled_at, sequence, event_type, visible_to_teen_only, family_groups(family_last_name)',
       )
       .gte('event_start', since)
       .order('event_start', { ascending: true })
@@ -77,7 +87,11 @@ export async function calendarFeed(event: HandlerEvent, deps: Deps): Promise<Han
   }
 
   const visibleRows = restrictToTeenOnly
-    ? rows.filter((row: any) => row.visible_to_teen_only === true || row.event_types?.visible_to_teen_only === true)
+    ? rows.filter(
+        (row: any) =>
+          row.visible_to_teen_only === true ||
+          (typeof row.event_type === 'string' && teenEventTypeIds!.has(row.event_type)),
+      )
     : rows;
 
   const events = visibleRows.map((row: any) => ({

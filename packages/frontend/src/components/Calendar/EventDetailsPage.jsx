@@ -95,6 +95,7 @@ export const EventDetailsPage = () => {
               createdBy: foundEvent.created_by,
               food_theme: foundEvent.food_theme,
               max_capacity: foundEvent.max_capacity,
+              visible_to_teen_only: Boolean(foundEvent.visible_to_teen_only),
               cancelled: Boolean(foundEvent.cancelled_at)
             }
 
@@ -113,7 +114,8 @@ export const EventDetailsPage = () => {
               eventType: transformedEvent.eventType || '',
               food_theme: transformedEvent.food_theme || 'none',
               eventTypeLabel: transformedEvent.eventTypeLabel || '',
-              max_capacity: transformedEvent.max_capacity || ''
+              max_capacity: transformedEvent.max_capacity || '',
+              visibleToTeenOnly: Boolean(foundEvent.visible_to_teen_only)
             })
 
             // Fetch family group information
@@ -203,6 +205,7 @@ export const EventDetailsPage = () => {
         event_type: editForm.eventType,
         food_theme: editForm.food_theme,
         max_capacity: editForm.max_capacity || null,
+        visible_to_teen_only: Boolean(editForm.visibleToTeenOnly),
       }
 
       const success = await updateEvent(event.id, updatedEventData)
@@ -220,7 +223,8 @@ export const EventDetailsPage = () => {
           eventType: editForm.eventType,
           food_theme: editForm.food_theme,
           eventTypeLabel: editForm.eventTypeLabel,
-          max_capacity: editForm.max_capacity
+          max_capacity: editForm.max_capacity,
+          visible_to_teen_only: Boolean(editForm.visibleToTeenOnly)
         }))
 
         setIsEditing(false)
@@ -550,6 +554,19 @@ export const EventDetailsPage = () => {
                         />
                         <label htmlFor="allDay" className="text-sm text-gray-600 dark:text-gray-400">
                           All Day Event
+                        </label>
+                      </div>
+                      <div className="flex items-center">
+                        <input
+                          type="checkbox"
+                          id="visibleToTeenOnly"
+                          checked={Boolean(editForm.visibleToTeenOnly)}
+                          disabled={profile?.calendar_access === 'teen_only' && profile?.is_admin !== true}
+                          onChange={(e) => handleInputChange('visibleToTeenOnly', e.target.checked)}
+                          className="mr-2"
+                        />
+                        <label htmlFor="visibleToTeenOnly" className="text-sm text-gray-600 dark:text-gray-400">
+                          Visible to Teen-only accounts
                         </label>
                       </div>
                     </div>

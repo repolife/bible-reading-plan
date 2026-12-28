@@ -639,6 +639,61 @@ const ChatActions = ({ member, onEnable, onChanged }) => {
   )
 }
 
+const CalendarAccessControl = ({ member, onChanged }) => {
+  const [busy, setBusy] = useState(false)
+  const current = member.calendarAccess === 'teen_only' ? 'teen_only' : 'all'
+
+  if (!member.hasProfile) return null
+
+  const update = async (nextAccess) => {
+    if (nextAccess === current || busy) return
+    setBusy(true)
+    try {
+      await callServer('admin-calendar-access', {
+        body: { profileId: member.id, calendarAccess: nextAccess },
+      })
+      toast.success(
+        nextAccess === 'teen_only'
+          ? `${member.name || member.email} restricted to Teen events only`
+          : `${member.name || member.email} now has access to all events`
+      )
+      onChanged()
+    } catch (err) {
+      toast.error(err.message || 'Could not update calendar access')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 mt-2">
+      <span className="text-xs text-gray-500 dark:text-gray-400">Calendar:</span>
+      <div className="inline-flex rounded-lg border border-gray-200 dark:border-neutral-600 p-0.5 bg-gray-50 dark:bg-neutral-900">
+        {[
+          ['all', 'All events'],
+          ['teen_only', 'Teen only'],
+        ].map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            disabled={busy}
+            onClick={() => update(value)}
+            className={`text-xs px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50 ${
+              current === value
+                ? value === 'teen_only'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-[#0e9496] text-white'
+                : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export const MembersChat = () => {
   const { profile } = useProfileStore()
   const [members, setMembers] = useState([])
@@ -683,6 +738,7 @@ export const MembersChat = () => {
       m.email?.toLowerCase().includes(term) ||
       m.matrix?.userId?.includes(term) ||
       m.matrix?.status?.includes(term) ||
+      (m.calendarAccess === 'teen_only' && 'teen events only'.includes(term)) ||
       m.servantRoles.some((r) => r.toLowerCase().includes(term))
   )
 
@@ -732,6 +788,9 @@ export const MembersChat = () => {
                     {member.isAdmin && (
                       <span className="text-xs bg-[#0e9496]/10 text-[#0e9496] dark:bg-[#0e9496]/20 dark:text-[#5ecfcf] px-1.5 py-0.5 rounded font-medium">Website admin</span>
                     )}
+                    {member.calendarAccess === 'teen_only' && (
+                      <span className="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-1.5 py-0.5 rounded font-medium">Teen events only</span>
+                    )}
                     {!member.hasProfile && (
                       <span className="text-xs bg-gray-100 text-gray-600 dark:bg-neutral-700 dark:text-gray-300 px-1.5 py-0.5 rounded">No profile yet</span>
                     )}
@@ -753,6 +812,8 @@ export const MembersChat = () => {
                       <button onClick={() => setEditingRoles(member)} className="text-xs text-[#0e9496] dark:text-[#5ecfcf] hover:underline ml-1">Edit roles</button>
                     )}
                   </div>
+
+                  <CalendarAccessControl member={member} onChanged={load} />
 
                   {member.email && (
                     <div className="flex flex-wrap gap-1.5 mt-2">

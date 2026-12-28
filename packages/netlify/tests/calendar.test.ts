@@ -197,4 +197,31 @@ describe('calendar feed', () => {
     await db.auth.admin.deleteUser(leaving.id);
     expect((await fetchFeed(tokenFrom(created.body.feedUrl))).status).toBe(404);
   });
+
+  it('filters out non-teen events for teen_only accounts', async () => {
+    const teenOnly = await createTestUser();
+    await db.from('profiles').update({ calendar_access: 'teen_only' }).eq('id', teenOnly.id);
+
+    const { data: teenEvent, error } = await db
+      .from('family_calendar')
+      .insert({
+        event_title: 'Feed test Teen Night',
+        event_description: 'Youth fellowship',
+        event_start: new Date(Date.now() + 4 * 864e5).toISOString(),
+        family_id: familyId,
+        all_day: false,
+        visible_to_teen_only: true,
+      })
+      .select('id')
+      .single();
+    if (error) throw error;
+    eventIds.push(teenEvent.id);
+
+    const created = await call(manageCalendarSubscription, deps, { token: teenOnly.token, body: { action: 'create' } });
+    const res = await fetchFeed(tokenFrom(created.body.feedUrl));
+    expect(res.status).toBe(200);
+    const unfolded = res.body.replace(/\r\n /g, '');
+    expect(unfolded).toContain('SUMMARY:Feed test Teen Night');
+    expect(unfolded).not.toContain('SUMMARY:Feed test Shabbat');
+  });
 });

@@ -25,15 +25,15 @@ INSERT INTO public.profiles (id, name, family_id, is_admin, calendar_access) VAL
   ('00000000-0000-0000-0000-0000000002c1', 'Teen Only Member', '00000000-0000-0000-0000-0000000002f2', false, 'teen_only');
 
 INSERT INTO public.event_types (id, label, visible_to_teen_only) VALUES
-  ('00000000-0000-0000-0000-0000000002t1', 'Test Weekly Shabbat', false),
-  ('00000000-0000-0000-0000-0000000002t2', 'Test Teen Night', true)
+  ('00000000-0000-0000-0000-0000000002d1', 'Test Weekly Shabbat', false),
+  ('00000000-0000-0000-0000-0000000002d2', 'Test Teen Night', true)
 ON CONFLICT (id) DO UPDATE SET visible_to_teen_only = EXCLUDED.visible_to_teen_only;
 
 -- Three events: weekly (hidden from teen_only), teen type (visible), explicit flag (visible).
 INSERT INTO public.family_calendar (id, event_title, event_description, event_start, family_id, event_type, visible_to_teen_only) VALUES
-  ('00000000-0000-0000-0000-0000000002e1', 'Weekly Gathering', '', '2027-01-09T18:00:00Z', '00000000-0000-0000-0000-0000000002f1', '00000000-0000-0000-0000-0000000002t1', false),
-  ('00000000-0000-0000-0000-0000000002e2', 'Teen Night', '', '2027-01-15T18:00:00Z', '00000000-0000-0000-0000-0000000002f1', '00000000-0000-0000-0000-0000000002t2', false),
-  ('00000000-0000-0000-0000-0000000002e3', 'Special Youth Bonfire', '', '2027-01-22T18:00:00Z', '00000000-0000-0000-0000-0000000002f1', '00000000-0000-0000-0000-0000000002t1', true);
+  ('00000000-0000-0000-0000-0000000002e1', 'Weekly Gathering', '', '2027-01-09T18:00:00Z', '00000000-0000-0000-0000-0000000002f1', '00000000-0000-0000-0000-0000000002d1', false),
+  ('00000000-0000-0000-0000-0000000002e2', 'Teen Night', '', '2027-01-15T18:00:00Z', '00000000-0000-0000-0000-0000000002f1', '00000000-0000-0000-0000-0000000002d2', false),
+  ('00000000-0000-0000-0000-0000000002e3', 'Special Youth Bonfire', '', '2027-01-22T18:00:00Z', '00000000-0000-0000-0000-0000000002f1', '00000000-0000-0000-0000-0000000002d1', true);
 
 INSERT INTO public.event_attendees (event_id, family_id, rsvp_status) VALUES
   ('00000000-0000-0000-0000-0000000002e1', '00000000-0000-0000-0000-0000000002f1', 'yes'),
@@ -115,14 +115,14 @@ SELECT throws_ok(
 -- Teen-only member cannot create a non-teen event, can create a teen event.
 SELECT throws_ok(
   $$ INSERT INTO public.family_calendar (event_title, event_description, event_start, family_id, event_type, visible_to_teen_only)
-     VALUES ('Sneaky Weekly', '', '2027-02-01T18:00:00Z', '00000000-0000-0000-0000-0000000002f2', '00000000-0000-0000-0000-0000000002t1', false) $$,
+     VALUES ('Sneaky Weekly', '', '2027-02-01T18:00:00Z', '00000000-0000-0000-0000-0000000002f2', '00000000-0000-0000-0000-0000000002d1', false) $$,
   '42501',
   NULL,
   'teen_only member cannot create a non-teen event'
 );
 SELECT lives_ok(
   $$ INSERT INTO public.family_calendar (event_title, event_description, event_start, family_id, event_type, visible_to_teen_only)
-     VALUES ('Teen Pizza Night', '', '2027-02-05T18:00:00Z', '00000000-0000-0000-0000-0000000002f2', '00000000-0000-0000-0000-0000000002t2', true) $$,
+     VALUES ('Teen Pizza Night', '', '2027-02-05T18:00:00Z', '00000000-0000-0000-0000-0000000002f2', '00000000-0000-0000-0000-0000000002d2', true) $$,
   'teen_only member can create a teen event'
 );
 

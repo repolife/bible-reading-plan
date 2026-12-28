@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminMatrix } from '../lib/handlers/adminMatrix';
 import { getMemberMatrix, memberMatrixAction } from '../lib/handlers/memberMatrix';
-import { inviteMember, listMembers, resetMemberPassword, setServantRoles } from '../lib/handlers/members';
+import { inviteMember, listMembers, resetMemberPassword, setCalendarAccess, setServantRoles } from '../lib/handlers/members';
 import { auditRows, call, cleanupUsers, createTestUser, db, FakeProvisioner, makeDeps, trackUserId, type TestUser } from './helpers';
 
 let admin: TestUser;
@@ -20,6 +20,7 @@ describe('authorization on every admin endpoint', () => {
     { name: 'admin-members', fn: listMembers, body: undefined },
     { name: 'admin-invite', fn: inviteMember, body: { email: 'x@example.test' } },
     { name: 'admin-servant-roles', fn: setServantRoles, body: { profileId: randomUUID(), roles: [] } },
+    { name: 'admin-calendar-access', fn: setCalendarAccess, body: { profileId: randomUUID(), calendarAccess: 'teen_only' } },
     { name: 'admin-matrix', fn: adminMatrix, body: { action: 'provision', profileId: randomUUID(), localpart: 'abc' } },
     { name: 'admin-password-reset', fn: resetMemberPassword, body: { profileId: randomUUID(), mode: 'link' } },
   ];
@@ -73,7 +74,7 @@ describe('admin-members', () => {
     const ids = res.body.members.map((m: { id: string }) => m.id);
     expect(ids).toEqual(expect.arrayContaining([admin.id, member.id, noProfile.id]));
     const listed = res.body.members.find((m: { id: string }) => m.id === member.id);
-    expect(listed).toMatchObject({ email: member.email, name: 'Test Member', hasProfile: true, matrix: null });
+    expect(listed).toMatchObject({ email: member.email, name: 'Test Member', hasProfile: true, calendarAccess: 'all', matrix: null });
     expect(res.body.members.find((m: { id: string }) => m.id === noProfile.id).hasProfile).toBe(false);
     expect(res.body.servantRoles).toContain('Elder');
   });
@@ -106,6 +107,46 @@ describe('admin-servant-roles', () => {
     await call(setServantRoles, deps, { token: admin.token, body: { profileId: member.id, roles: [], is_admin: true } });
     const { data } = await db.from('profiles').select('is_admin').eq('id', member.id).single();
     expect(data!.is_admin).toBe(false);
+  });
+});
+
+describe('admin-calendar-access', () => {
+  it('updates calendar access between all and teen_only and audits before/after', async () => {
+    const res = await call(setCalendarAccess, deps, {
+      token: admin.token,
+      body: { profileId: member.id, calendarAccess: 'teen_only' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ profileId: member.id, calendarAccess: 'teen_only' });
+    const { data } = await db.from('profiles').select('calendar_access').eq('id', member.id).single();
+    expect(data!.calendar_access).toBe('teen_only');
+
+    const logs = (await auditRows(member.id)).filter((r) => r.action === 'members.calendar_access');
+    expect(logs[logs.length - 1]).toMatchObject({ outcome: 'success', details: { before: 'all', after: 'teen_only' } });
+
+    const restored = await call(setCalendarAccess, deps, {
+      token: admin.token,
+      body: { profileId: member.id, calendarAccess: 'all' },
+    });
+    expect(restored.status).toBe(200);
+    expect(restored.body).toEqual({ profileId: member.id, calendarAccess: 'all' });
+  });
+
+  it('rejects invalid calendarAccess values', async () => {
+    const res = await call(setCalendarAccess, deps, {
+      token: admin.token,
+      body: { profileId: member.id, calendarAccess: 'none' },
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_calendar_access');
+  });
+
+  it('returns 404 for an unknown member', async () => {
+    const res = await call(setCalendarAccess, deps, {
+      token: admin.token,
+      body: { profileId: randomUUID(), calendarAccess: 'teen_only' },
+    });
+    expect(res.status).toBe(404);
   });
 });
 

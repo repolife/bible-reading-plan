@@ -95,6 +95,7 @@ export const EventDetailsPage = () => {
               createdBy: foundEvent.created_by,
               food_theme: foundEvent.food_theme,
               max_capacity: foundEvent.max_capacity,
+              visible_to_teen_only: Boolean(foundEvent.visible_to_teen_only),
               cancelled: Boolean(foundEvent.cancelled_at)
             }
 
@@ -113,7 +114,8 @@ export const EventDetailsPage = () => {
               eventType: transformedEvent.eventType || '',
               food_theme: transformedEvent.food_theme || 'none',
               eventTypeLabel: transformedEvent.eventTypeLabel || '',
-              max_capacity: transformedEvent.max_capacity || ''
+              max_capacity: transformedEvent.max_capacity || '',
+              visibleToTeenOnly: Boolean(foundEvent.visible_to_teen_only)
             })
 
             // Fetch family group information
@@ -180,9 +182,16 @@ export const EventDetailsPage = () => {
         eventType: event.eventType || '',
         eventTypeLabel: event.eventTypeLabel || '',
         food_theme: event.food_theme || 'none',
-        max_capacity: event.max_capacity || ''
+        max_capacity: event.max_capacity || '',
+        visibleToTeenOnly: Boolean(event.visible_to_teen_only)
       })
     }
+  }
+
+  const isTeenOnlyUser = profile?.calendar_access === 'teen_only' && profile?.is_admin !== true
+  const isTeenEventType = (typeId) => {
+    const matched = eventTypes.find(type => type.id === typeId)
+    return Boolean(matched?.visible_to_teen_only || matched?.label?.toLowerCase().includes('teen'))
   }
 
   const handleSaveEdit = async () => {
@@ -192,6 +201,7 @@ export const EventDetailsPage = () => {
     try {
       const startDateTime = new Date(`${editForm.startDate}T${editForm.startTime}`)
       const endDateTime = new Date(`${editForm.endDate}T${editForm.endTime}`)
+      const effectiveVisibleToTeenOnly = isTeenOnlyUser || Boolean(editForm.visibleToTeenOnly)
 
       const updatedEventData = {
         event_title: editForm.title,
@@ -203,6 +213,7 @@ export const EventDetailsPage = () => {
         event_type: editForm.eventType,
         food_theme: editForm.food_theme,
         max_capacity: editForm.max_capacity || null,
+        visible_to_teen_only: effectiveVisibleToTeenOnly,
       }
 
       const success = await updateEvent(event.id, updatedEventData)
@@ -220,7 +231,8 @@ export const EventDetailsPage = () => {
           eventType: editForm.eventType,
           food_theme: editForm.food_theme,
           eventTypeLabel: editForm.eventTypeLabel,
-          max_capacity: editForm.max_capacity
+          max_capacity: editForm.max_capacity,
+          visible_to_teen_only: effectiveVisibleToTeenOnly
         }))
 
         setIsEditing(false)
@@ -550,6 +562,20 @@ export const EventDetailsPage = () => {
                         />
                         <label htmlFor="allDay" className="text-sm text-gray-600 dark:text-gray-400">
                           All Day Event
+                        </label>
+                      </div>
+                      <div className="flex items-center">
+                        <input
+                          type="checkbox"
+                          id="visibleToTeenOnly"
+                          checked={isTeenOnlyUser || isTeenEventType(editForm.eventType) || Boolean(editForm.visibleToTeenOnly)}
+                          disabled={isTeenOnlyUser || isTeenEventType(editForm.eventType)}
+                          onChange={(e) => handleInputChange('visibleToTeenOnly', e.target.checked)}
+                          className="mr-2"
+                        />
+                        <label htmlFor="visibleToTeenOnly" className="text-sm text-gray-600 dark:text-gray-400">
+                          Visible to Teen-only accounts
+                          {isTeenEventType(editForm.eventType) && !isTeenOnlyUser ? ' (included by event type)' : ''}
                         </label>
                       </div>
                     </div>

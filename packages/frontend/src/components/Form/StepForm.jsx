@@ -4,7 +4,6 @@ import { FamilyGroupForm } from "./FamilyGroupForm";
 import { Card } from "@material-tailwind/react";
 import { ConfirmPasswordForm } from "./Password";
 import { useAuthStore } from "@store/useAuthStore";
-import { NotificationPreferences } from "@components/Notifications/NotificationPreferences";
 
 export const StepForm = () => {
   const user = useAuthStore.getState().user;
@@ -37,11 +36,6 @@ export const StepForm = () => {
     <ConfirmPasswordForm
       activeStep={activeStep}
       stepIndex={2}
-      setIsStepValid={setIsStepValid}
-    />,
-    <NotificationPreferences
-      activeStep={activeStep}
-      stepIndex={3}
       setIsStepValid={setIsStepValid}
     />,
   ];

@@ -38,7 +38,7 @@ export async function listMembers(event: HandlerEvent, deps: Deps) {
     listAllAuthUsers(deps),
     deps.db
       .from('profiles')
-      .select('id, name, avatar_url, servant_roles, is_admin, hidden_from_directory, has_password, family_id, created_at'),
+      .select('id, name, avatar_url, servant_roles, is_admin, hidden_from_directory, calendar_access, has_password, family_id, created_at'),
     deps.db
       .from('matrix_accounts')
       .select('profile_id, matrix_user_id, origin, status, attempts, last_error_code, password_claim_allowed, password_claimed_at, updated_at'),
@@ -66,6 +66,7 @@ export async function listMembers(event: HandlerEvent, deps: Deps) {
       servantRoles: profile?.servant_roles ?? [],
       isAdmin: profile?.is_admin === true,
       hiddenFromDirectory: profile?.hidden_from_directory === true,
+      calendarAccess: profile?.calendar_access ?? 'all',
       hasPassword: profile?.has_password === true,
       matrix: link
         ? {
@@ -344,4 +345,39 @@ export async function setServantRoles(event: HandlerEvent, deps: Deps) {
     details: { before: before.servant_roles ?? [], after: roles },
   });
   return json(200, { profileId, servantRoles: roles });
+}
+
+const CALENDAR_ACCESS_VALUES = ['all', 'teen_only'] as const;
+type CalendarAccess = (typeof CALENDAR_ACCESS_VALUES)[number];
+
+export async function setCalendarAccess(event: HandlerEvent, deps: Deps) {
+  const admin = await requireAdmin(event, deps.db, 'members.calendar_access');
+  const body = parseJsonBody(event);
+  const profileId = requireUuid(body.profileId, 'profileId');
+
+  const rawAccess = body.calendarAccess;
+  if (typeof rawAccess !== 'string' || !CALENDAR_ACCESS_VALUES.includes(rawAccess as CalendarAccess)) {
+    throw new HttpError(400, 'invalid_calendar_access', 'calendarAccess must be all or teen_only');
+  }
+  const calendarAccess = rawAccess as CalendarAccess;
+
+  const { data: before, error: readError } = await deps.db
+    .from('profiles')
+    .select('calendar_access')
+    .eq('id', profileId)
+    .maybeSingle();
+  if (readError) throw new HttpError(502, 'db_read_failed', 'Could not load member');
+  if (!before) throw new HttpError(404, 'profile_not_found', 'Member not found');
+
+  const { error } = await deps.db.from('profiles').update({ calendar_access: calendarAccess }).eq('id', profileId);
+  if (error) throw new HttpError(502, 'db_write_failed', 'Could not save calendar access');
+
+  await audit(deps.db, {
+    actorId: admin.id,
+    action: 'members.calendar_access',
+    outcome: 'success',
+    targetProfileId: profileId,
+    details: { before: before.calendar_access ?? 'all', after: calendarAccess },
+  });
+  return json(200, { profileId, calendarAccess });
 }

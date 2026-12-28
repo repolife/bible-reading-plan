@@ -4,7 +4,6 @@ import { AccountProfile } from "../Profile/AccountProfile";
 import { FamilyGroupForm } from "../Form/FamilyGroupForm";
 import { useAuthStore } from "@store/useAuthStore";
 import { useProfileStore } from "@store/useProfileStore";
-import { NotificationPreferences } from "@components/Notifications/NotificationPreferences";
 import { ChatAccount } from "./ChatAccount";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/supabaseClient";

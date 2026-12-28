@@ -16,7 +16,14 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
   const eventTypes = useFamilyCalendarSelectors.useEventTypes()
   const loading = useFamilyCalendarSelectors.useLoading()
 
+  const isTeenOnlyUser = profile?.calendar_access === 'teen_only' && profile?.is_admin !== true
+  const isTeenEventType = (typeId) => {
+    const matched = eventTypes.find(type => type.id === typeId)
+    return Boolean(matched?.visible_to_teen_only || matched?.label?.toLowerCase().includes('teen'))
+  }
+
   const [open, setOpen] = useState(false)
+  const [hasExplicitEventType, setHasExplicitEventType] = useState(false)
   const [eventData, setEventData] = useState({
     title: '',
     description: '',
@@ -28,7 +35,8 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
     location: '',
     eventType: '', // Will be set to first available event type UUID
     food_theme: 'none', // Default food theme
-    max_capacity: ''
+    max_capacity: '',
+    visibleToTeenOnly: false
   })
   // Fetch family group and event types when component mounts
   useEffect(() => {
@@ -38,19 +46,24 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
     fetchEventTypes()
   }, [profile?.family_id, fetchFamilyGroup, fetchEventTypes])
 
-  // Set default event type when event types are loaded
+  // Set default event type when event types load or when account access resolves
+  // before the user explicitly picks an event type.
   useEffect(() => {
-    if (eventTypes.length > 0 && !eventData.eventType) {
-      // Find "Weekly Shabbat" by label and set it as default, or use first available
-      const shabbatType = eventTypes.find(type => type.label === 'Weekly Shabbat')
-      const defaultType = shabbatType || eventTypes[0]
+    if (isEdit && editingEvent) return
+    if (eventTypes.length === 0 || hasExplicitEventType) return
 
+    const teenType = eventTypes.find(type => type.visible_to_teen_only || type.label?.toLowerCase().includes('teen'))
+    const shabbatType = eventTypes.find(type => type.label === 'Weekly Shabbat')
+    const defaultType = (isTeenOnlyUser && teenType) ? teenType : (shabbatType || eventTypes[0])
+
+    if (eventData.eventType !== defaultType.id) {
       setEventData(prev => ({
         ...prev,
-        eventType: defaultType.id
+        eventType: defaultType.id,
+        visibleToTeenOnly: isTeenOnlyUser || Boolean(defaultType.visible_to_teen_only || defaultType.label?.toLowerCase().includes('teen'))
       }))
     }
-  }, [eventTypes, eventData.eventType])
+  }, [eventTypes, eventData.eventType, isTeenOnlyUser, hasExplicitEventType, isEdit, editingEvent])
 
   // Populate form when editing an existing event
   useEffect(() => {
@@ -69,10 +82,11 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
         location: editingEvent.location || '',
         eventType: editingEvent.event_type || '',
         food_theme: editingEvent.food_theme || 'none',
-        max_capacity: editingEvent.max_capacity || ''
+        max_capacity: editingEvent.max_capacity || '',
+        visibleToTeenOnly: isTeenOnlyUser || Boolean(editingEvent.visible_to_teen_only) || isTeenEventType(editingEvent.event_type)
       })
     }
-  }, [editingEvent, isEdit, eventTypes])
+  }, [editingEvent, isEdit, eventTypes, isTeenOnlyUser])
 
   // Update form when selectedSlot changes (from calendar click)
   useEffect(() => {
@@ -123,9 +137,13 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
   }
 
   const handleInputChange = (field, value) => {
+    if (field === 'eventType') {
+      setHasExplicitEventType(true)
+    }
     setEventData(prev => ({
       ...prev,
-      [field]: value
+      [field]: value,
+      ...(field === 'eventType' ? { visibleToTeenOnly: isTeenOnlyUser || isTeenEventType(value) } : {})
     }))
   }
 
@@ -153,7 +171,8 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
         location: eventData.location || familyGroup?.address || null,
         event_type: eventData.eventType,
         food_theme: eventData.food_theme,
-        max_capacity: eventData.max_capacity || null
+        max_capacity: eventData.max_capacity || null,
+        visible_to_teen_only: isTeenOnlyUser || eventData.visibleToTeenOnly
       }
 
       if (onEventCreate) {
@@ -199,7 +218,8 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
         location: eventData.location || familyGroup?.address || null,
         eventType: eventData.eventType,
         food_theme: eventData.food_theme,
-        max_capacity: eventData.max_capacity || null
+        max_capacity: eventData.max_capacity || null,
+        visible_to_teen_only: isTeenOnlyUser || eventData.visibleToTeenOnly
       }
 
       if (onEventCreate) {
@@ -225,6 +245,7 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
     }
 
     // Reset form
+    setHasExplicitEventType(false)
     setEventData({
       title: '',
       description: '',
@@ -236,7 +257,8 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
       location: '',
       eventType: '', // Reset to empty string
       food_theme: 'none', // Reset to default value
-      max_capacity: ''
+      max_capacity: '',
+      visibleToTeenOnly: isTeenOnlyUser
     })
 
     handleClose()
@@ -421,6 +443,21 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
               className="w-4 h-4 rounded border-neutral-300 text-[#0e9496] focus:ring-[#0e9496]"
             />
             <span className="text-sm text-neutral-700 dark:text-neutral-300">All Day Event</span>
+          </label>
+
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="visibleToTeenOnly"
+              checked={isTeenOnlyUser || isTeenEventType(eventData.eventType) || eventData.visibleToTeenOnly}
+              disabled={isTeenOnlyUser || isTeenEventType(eventData.eventType)}
+              onChange={(e) => handleInputChange('visibleToTeenOnly', e.target.checked)}
+              className="w-4 h-4 rounded border-neutral-300 text-[#0e9496] focus:ring-[#0e9496] disabled:opacity-60"
+            />
+            <span className="text-sm text-neutral-700 dark:text-neutral-300">
+              Visible to Teen-only accounts
+              {isTeenEventType(eventData.eventType) && !isTeenOnlyUser ? ' (included by event type)' : ''}
+            </span>
           </label>
         </div>
 

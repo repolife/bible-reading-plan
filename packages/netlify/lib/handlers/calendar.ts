@@ -48,6 +48,25 @@ export async function calendarFeed(event: HandlerEvent, deps: Deps): Promise<Han
   const banned = bannedUntil ? new Date(bannedUntil) > deps.now() : false;
   if (!user || banned) return text(404, 'Calendar not found');
 
+  const { data: profile, error: profileError } = await deps.db
+    .from('profiles')
+    .select('is_admin, calendar_access')
+    .eq('id', subscription.profile_id)
+    .maybeSingle();
+  if (profileError) return text(503, 'Calendar temporarily unavailable');
+  if (!profile) return text(404, 'Calendar not found');
+  const restrictToTeenOnly = profile.is_admin !== true && profile.calendar_access !== 'all';
+
+  let teenEventTypeIds: Set<string> | null = null;
+  if (restrictToTeenOnly) {
+    const { data: teenTypes, error: typesError } = await deps.db
+      .from('event_types')
+      .select('id')
+      .eq('visible_to_teen_only', true);
+    if (typesError) return text(503, 'Calendar temporarily unavailable');
+    teenEventTypeIds = new Set((teenTypes ?? []).map((t: { id: string }) => t.id));
+  }
+
   const since = new Date(deps.now().getTime() - FEED_HISTORY_DAYS * 24 * 60 * 60 * 1000).toISOString();
   // The API returns at most FEED_PAGE_SIZE rows per request, so page through
   // everything rather than serving a silently truncated calendar.
@@ -55,7 +74,9 @@ export async function calendarFeed(event: HandlerEvent, deps: Deps): Promise<Han
   for (let from = 0; ; from += FEED_PAGE_SIZE) {
     const { data: page, error: eventsError } = await deps.db
       .from('family_calendar')
-      .select('id, event_title, event_description, event_start, event_end, all_day, location, food_theme, cancelled_at, sequence, family_groups(family_last_name)')
+      .select(
+        'id, event_title, event_description, event_start, event_end, all_day, location, food_theme, cancelled_at, sequence, event_type, visible_to_teen_only, family_groups(family_last_name)',
+      )
       .gte('event_start', since)
       .order('event_start', { ascending: true })
       .order('id', { ascending: true })
@@ -65,7 +86,15 @@ export async function calendarFeed(event: HandlerEvent, deps: Deps): Promise<Han
     if (!page || page.length < FEED_PAGE_SIZE) break;
   }
 
-  const events = rows.map((row: any) => ({
+  const visibleRows = restrictToTeenOnly
+    ? rows.filter(
+        (row: any) =>
+          row.visible_to_teen_only === true ||
+          (typeof row.event_type === 'string' && teenEventTypeIds!.has(row.event_type)),
+      )
+    : rows;
+
+  const events = visibleRows.map((row: any) => ({
     id: row.id,
     title: row.event_title,
     description: row.event_description,

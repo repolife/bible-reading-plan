@@ -15,7 +15,8 @@ export const createFamilyCalendarEvent = (data) => ({
   created_by: data.created_by || null,
   event_type: data.event_type || null,
   food_theme: data.food_theme || null,
-  max_capacity: data.max_capacity || null
+  max_capacity: data.max_capacity || null,
+  visible_to_teen_only: Boolean(data.visible_to_teen_only)
 })
 
 // Zustand store
@@ -173,7 +174,8 @@ export const useFamilyCalendarStore = create((set, get) => ({
         created_by: eventData.created_by || null,
         event_type: eventData.event_type || null,
         food_theme: eventData.food_theme || null,
-        max_capacity: eventData.max_capacity || null
+        max_capacity: eventData.max_capacity || null,
+        visible_to_teen_only: Boolean(eventData.visible_to_teen_only)
       }
 
       const { data, error } = await supabase

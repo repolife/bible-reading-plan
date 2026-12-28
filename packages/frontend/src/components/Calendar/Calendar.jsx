@@ -84,6 +84,7 @@ export const Calendar = () => {
         createdBy: event.created_by,
         food_theme: event.food_theme, // Add food theme property
         max_capacity: event.max_capacity, // Add max capacity property
+        visible_to_teen_only: Boolean(event.visible_to_teen_only),
         cancelled: Boolean(event.cancelled_at),
         familyGroupName: 'Family Group', // Will be updated when we have family group data
         familyGroupAddress: null
@@ -140,7 +141,8 @@ export const Calendar = () => {
         created_by: authUser.id,
         event_type: newEvent.eventType || null,
         food_theme: newEvent.food_theme || null, // Add food theme property
-        max_capacity: newEvent.max_capacity || null // Add max capacity property
+        max_capacity: newEvent.max_capacity || null, // Add max capacity property
+        visible_to_teen_only: Boolean(newEvent.visible_to_teen_only)
       }
 
       try {
@@ -261,7 +263,8 @@ export const Calendar = () => {
         family_id: selectedEvent.family_id,
         created_by: selectedEvent.createdBy,
         food_theme: selectedEvent.food_theme, // Add food theme property
-        max_capacity: selectedEvent.max_capacity // Add max capacity property
+        max_capacity: selectedEvent.max_capacity, // Add max capacity property
+        visible_to_teen_only: Boolean(selectedEvent.visible_to_teen_only)
       }
       
       setEditingEvent(dbEvent)

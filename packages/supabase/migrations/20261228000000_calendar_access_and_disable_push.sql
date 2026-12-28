@@ -165,5 +165,19 @@ CREATE POLICY "Enable insert based on calendar_access"
     )
   );
 
+DROP POLICY IF EXISTS "Enable delete for users based on user_id" ON public.event_attendees;
+DROP POLICY IF EXISTS "Enable delete based on calendar_access" ON public.event_attendees;
+CREATE POLICY "Enable delete based on calendar_access"
+  ON public.event_attendees FOR DELETE TO authenticated
+  USING (
+    family_id = (SELECT p.family_id FROM public.profiles p WHERE p.id = auth.uid())
+    AND EXISTS (
+      SELECT 1
+        FROM public.family_calendar fc
+       WHERE fc.id = event_attendees.event_id
+         AND public.can_view_calendar_event(fc.event_type, fc.visible_to_teen_only)
+    )
+  );
+
 -- 7. Disable legacy FCM push notification trigger on family_calendar for now.
 ALTER TABLE public.family_calendar DISABLE TRIGGER "FMC Alert";

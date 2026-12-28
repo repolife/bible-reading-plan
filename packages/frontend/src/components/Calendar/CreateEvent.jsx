@@ -23,6 +23,7 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
   }
 
   const [open, setOpen] = useState(false)
+  const [hasExplicitEventType, setHasExplicitEventType] = useState(false)
   const [eventData, setEventData] = useState({
     title: '',
     description: '',
@@ -45,20 +46,24 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
     fetchEventTypes()
   }, [profile?.family_id, fetchFamilyGroup, fetchEventTypes])
 
-  // Set default event type when event types are loaded
+  // Set default event type when event types load or when account access resolves
+  // before the user explicitly picks an event type.
   useEffect(() => {
-    if (eventTypes.length > 0 && !eventData.eventType) {
-      const teenType = eventTypes.find(type => type.visible_to_teen_only || type.label?.toLowerCase().includes('teen'))
-      const shabbatType = eventTypes.find(type => type.label === 'Weekly Shabbat')
-      const defaultType = (isTeenOnlyUser && teenType) ? teenType : (shabbatType || eventTypes[0])
+    if (isEdit && editingEvent) return
+    if (eventTypes.length === 0 || hasExplicitEventType) return
 
+    const teenType = eventTypes.find(type => type.visible_to_teen_only || type.label?.toLowerCase().includes('teen'))
+    const shabbatType = eventTypes.find(type => type.label === 'Weekly Shabbat')
+    const defaultType = (isTeenOnlyUser && teenType) ? teenType : (shabbatType || eventTypes[0])
+
+    if (eventData.eventType !== defaultType.id) {
       setEventData(prev => ({
         ...prev,
         eventType: defaultType.id,
         visibleToTeenOnly: isTeenOnlyUser || Boolean(defaultType.visible_to_teen_only || defaultType.label?.toLowerCase().includes('teen'))
       }))
     }
-  }, [eventTypes, eventData.eventType, isTeenOnlyUser])
+  }, [eventTypes, eventData.eventType, isTeenOnlyUser, hasExplicitEventType, isEdit, editingEvent])
 
   // Populate form when editing an existing event
   useEffect(() => {
@@ -132,6 +137,9 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
   }
 
   const handleInputChange = (field, value) => {
+    if (field === 'eventType') {
+      setHasExplicitEventType(true)
+    }
     setEventData(prev => ({
       ...prev,
       [field]: value,
@@ -237,6 +245,7 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
     }
 
     // Reset form
+    setHasExplicitEventType(false)
     setEventData({
       title: '',
       description: '',
@@ -440,13 +449,14 @@ export const NewEvent = ({ onEventCreate, onClose, selectedSlot, isOpen, editing
             <input
               type="checkbox"
               id="visibleToTeenOnly"
-              checked={isTeenOnlyUser || eventData.visibleToTeenOnly}
-              disabled={isTeenOnlyUser}
+              checked={isTeenOnlyUser || isTeenEventType(eventData.eventType) || eventData.visibleToTeenOnly}
+              disabled={isTeenOnlyUser || isTeenEventType(eventData.eventType)}
               onChange={(e) => handleInputChange('visibleToTeenOnly', e.target.checked)}
               className="w-4 h-4 rounded border-neutral-300 text-[#0e9496] focus:ring-[#0e9496] disabled:opacity-60"
             />
             <span className="text-sm text-neutral-700 dark:text-neutral-300">
               Visible to Teen-only accounts
+              {isTeenEventType(eventData.eventType) && !isTeenOnlyUser ? ' (included by event type)' : ''}
             </span>
           </label>
         </div>

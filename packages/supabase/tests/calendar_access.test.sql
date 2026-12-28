@@ -1,5 +1,5 @@
 BEGIN;
-SELECT plan(13);
+SELECT plan(14);
 
 -- Fixtures: admin, full member, teen_only member, two families, two event types.
 INSERT INTO auth.users (id, email) VALUES
@@ -37,6 +37,7 @@ INSERT INTO public.family_calendar (id, event_title, event_description, event_st
 
 INSERT INTO public.event_attendees (event_id, family_id, rsvp_status) VALUES
   ('00000000-0000-0000-0000-0000000002e1', '00000000-0000-0000-0000-0000000002f1', 'yes'),
+  ('00000000-0000-0000-0000-0000000002e1', '00000000-0000-0000-0000-0000000002f2', 'yes'),
   ('00000000-0000-0000-0000-0000000002e2', '00000000-0000-0000-0000-0000000002f1', 'yes');
 
 CREATE FUNCTION pg_temp.act_as(uid uuid) RETURNS void LANGUAGE sql AS $$
@@ -69,7 +70,7 @@ SELECT is(
     '00000000-0000-0000-0000-0000000002e1',
     '00000000-0000-0000-0000-0000000002e2'
   )),
-  2,
+  3,
   'full member sees attendees for all events'
 );
 
@@ -111,6 +112,16 @@ SELECT throws_ok(
   NULL,
   'teen_only member cannot RSVP to hidden weekly event'
 );
+
+-- Teen-only member cannot delete hidden-event RSVPs even with an unfiltered DELETE.
+DELETE FROM public.event_attendees;
+SELECT pg_temp.act_as('00000000-0000-0000-0000-0000000002b1');
+SELECT is(
+  (SELECT count(*)::int FROM public.event_attendees WHERE event_id = '00000000-0000-0000-0000-0000000002e1' AND family_id = '00000000-0000-0000-0000-0000000002f2'),
+  1,
+  'unfiltered DELETE by teen_only member preserves hidden-event RSVP'
+);
+SELECT pg_temp.act_as('00000000-0000-0000-0000-0000000002c1');
 
 -- Teen-only member cannot create a non-teen event, can create a teen event.
 SELECT throws_ok(

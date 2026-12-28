@@ -645,6 +645,16 @@ const CalendarAccessControl = ({ member, onChanged }) => {
 
   if (!member.hasProfile) return null
 
+  if (member.isAdmin) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 mt-2">
+        <span className="text-xs text-gray-500 dark:text-gray-400">
+          Calendar: <span className="font-medium text-gray-700 dark:text-gray-300">All events (website admin)</span>
+        </span>
+      </div>
+    )
+  }
+
   const update = async (nextAccess) => {
     if (nextAccess === current || busy) return
     setBusy(true)
@@ -738,7 +748,7 @@ export const MembersChat = () => {
       m.email?.toLowerCase().includes(term) ||
       m.matrix?.userId?.includes(term) ||
       m.matrix?.status?.includes(term) ||
-      (m.calendarAccess === 'teen_only' && 'teen events only'.includes(term)) ||
+      (!m.isAdmin && m.calendarAccess === 'teen_only' && 'teen events only'.includes(term)) ||
       m.servantRoles.some((r) => r.toLowerCase().includes(term))
   )
 
@@ -788,7 +798,7 @@ export const MembersChat = () => {
                     {member.isAdmin && (
                       <span className="text-xs bg-[#0e9496]/10 text-[#0e9496] dark:bg-[#0e9496]/20 dark:text-[#5ecfcf] px-1.5 py-0.5 rounded font-medium">Website admin</span>
                     )}
-                    {member.calendarAccess === 'teen_only' && (
+                    {!member.isAdmin && member.calendarAccess === 'teen_only' && (
                       <span className="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-1.5 py-0.5 rounded font-medium">Teen events only</span>
                     )}
                     {!member.hasProfile && (

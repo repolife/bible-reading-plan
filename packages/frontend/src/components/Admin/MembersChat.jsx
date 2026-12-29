@@ -903,7 +903,7 @@ export const MembersChat = () => {
                       <span className="text-xs bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 px-1.5 py-0.5 rounded font-medium">Disabled</span>
                     )}
                     {member.isInactive && (
-                      <span className="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-1.5 py-0.5 rounded font-medium">Inactive &gt; 1 yr</span>
+                      <span className="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-1.5 py-0.5 rounded font-medium">Inactive &gt; 90d</span>
                     )}
                     {!member.hasProfile && (
                       <span className="text-xs bg-gray-100 text-gray-600 dark:bg-neutral-700 dark:text-gray-300 px-1.5 py-0.5 rounded">No profile yet</span>

@@ -8,7 +8,7 @@ import { HttpError, json, parseJsonBody, requireUuid } from '../http';
 import { ProvisionerError } from '../provisioner';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export const INACTIVITY_DAYS = 365;
+export const INACTIVITY_DAYS = 90;
 const INACTIVITY_MS = INACTIVITY_DAYS * 24 * 60 * 60 * 1000;
 // 100 years: Supabase Auth's standard way to indefinitely disable an account.
 const DISABLE_BAN_DURATION = '876000h';
@@ -567,7 +567,7 @@ export async function setMemberStatus(event: HandlerEvent, deps: Deps) {
 
 /**
  * Scheduled job: disables non-admin accounts that have not signed in (or never
- * signed in since being invited/created) for at least INACTIVITY_DAYS (365 days).
+ * signed in since being invited/created) for at least INACTIVITY_DAYS (90 days).
  */
 export async function disableInactiveAccounts(deps: Deps, { budgetMs = DEFAULT_SWEEP_BUDGET_MS } = {}) {
   const result = { checked: 0, disabled: 0, matrixDisabled: 0, failed: 0 };
@@ -594,7 +594,7 @@ export async function disableInactiveAccounts(deps: Deps, { budgetMs = DEFAULT_S
       const outcome = await disableUserAccount(deps, {
         actorId: null,
         profileId: user.id,
-        reason: 'inactivity_365d',
+        reason: 'inactivity_90d',
         lastActivityAt: getLastActivityAt(user),
       });
       result.disabled++;

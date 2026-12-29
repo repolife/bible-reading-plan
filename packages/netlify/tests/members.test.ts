@@ -403,7 +403,7 @@ describe('admin-member-status', () => {
 });
 
 describe('disableInactiveAccounts scheduled sweep', () => {
-  it('disables non-admin accounts inactive for over 1 year (including never-signed-in) and skips admins', async () => {
+  it('disables non-admin accounts inactive for over 90 days (including never-signed-in) and skips admins', async () => {
     const provisioner = new FakeProvisioner();
     const staleMember = await createTestUser({ name: 'Stale Member' });
     const neverSignedInEmail = `never-${randomUUID()}@example.test`;

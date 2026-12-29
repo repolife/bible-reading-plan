@@ -704,6 +704,102 @@ const CalendarAccessControl = ({ member, onChanged }) => {
   )
 }
 
+const formatActivityDate = (iso) => {
+  if (!iso) return null
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return null
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+}
+
+const AccountStatusControl = ({ member, onChanged }) => {
+  const [busy, setBusy] = useState(false)
+  const [confirmingDisable, setConfirmingDisable] = useState(false)
+
+  if (member.isAdmin) return null
+
+  const run = async (action) => {
+    setBusy(true)
+    try {
+      const data = await callServer('admin-member-status', {
+        body: {
+          profileId: member.id,
+          action,
+          ...(action === 'disable' ? { reason: member.isInactive ? 'inactivity' : 'manual' } : {}),
+        },
+      })
+      if (action === 'disable') {
+        if (data.matrixDisableError) {
+          toast.warning(
+            `Website account disabled, but Matrix chat could not be disabled (${data.matrixDisableError}). You can retry disabling chat below.`
+          )
+        } else {
+          toast.success(
+            data.matrixDisabled
+              ? `${member.name || member.email} disabled (website, directory & Matrix chat)`
+              : `${member.name || member.email} disabled`
+          )
+        }
+      } else {
+        toast.success(`${member.name || member.email} re-enabled`)
+      }
+      setConfirmingDisable(false)
+      onChanged()
+    } catch (err) {
+      toast.error(err.message || `Could not ${action} account`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (member.isDisabled) {
+    return (
+      <button
+        type="button"
+        onClick={() => run('enable')}
+        disabled={busy}
+        className="text-xs px-2.5 py-1.5 rounded-lg font-medium bg-[#0e9496] text-white hover:bg-[#0c7c7e] transition-colors disabled:opacity-50"
+      >
+        {busy ? 'Re-enabling…' : 'Re-enable account'}
+      </button>
+    )
+  }
+
+  if (confirmingDisable) {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => run('disable')}
+          disabled={busy}
+          className="text-xs px-2.5 py-1.5 rounded-lg font-medium bg-red-600 text-white hover:bg-red-700 transition-colors disabled:opacity-50"
+        >
+          {busy ? 'Disabling…' : 'Confirm disable'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setConfirmingDisable(false)}
+          disabled={busy}
+          className="text-xs px-2.5 py-1.5 rounded-lg font-medium border border-gray-300 dark:border-neutral-600 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition-colors disabled:opacity-50"
+        >
+          Cancel
+        </button>
+      </>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => setConfirmingDisable(true)}
+      disabled={busy}
+      title="Blocks website sign-in, stops calendar feed, hides from Directory, and disables managed Matrix chat."
+      className="text-xs px-2.5 py-1.5 rounded-lg font-medium border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors disabled:opacity-50"
+    >
+      Disable account
+    </button>
+  )
+}
+
 export const MembersChat = () => {
   const { profile } = useProfileStore()
   const [members, setMembers] = useState([])
@@ -749,6 +845,8 @@ export const MembersChat = () => {
       m.matrix?.userId?.includes(term) ||
       m.matrix?.status?.includes(term) ||
       (!m.isAdmin && m.calendarAccess === 'teen_only' && 'teen events only'.includes(term)) ||
+      (m.isDisabled && 'disabled'.includes(term)) ||
+      (m.isInactive && 'inactive'.includes(term)) ||
       m.servantRoles.some((r) => r.toLowerCase().includes(term))
   )
 
@@ -801,6 +899,12 @@ export const MembersChat = () => {
                     {!member.isAdmin && member.calendarAccess === 'teen_only' && (
                       <span className="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-1.5 py-0.5 rounded font-medium">Teen events only</span>
                     )}
+                    {member.isDisabled && (
+                      <span className="text-xs bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 px-1.5 py-0.5 rounded font-medium">Disabled</span>
+                    )}
+                    {member.isInactive && (
+                      <span className="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-1.5 py-0.5 rounded font-medium">Inactive &gt; 1 yr</span>
+                    )}
                     {!member.hasProfile && (
                       <span className="text-xs bg-gray-100 text-gray-600 dark:bg-neutral-700 dark:text-gray-300 px-1.5 py-0.5 rounded">No profile yet</span>
                     )}
@@ -809,6 +913,11 @@ export const MembersChat = () => {
                     )}
                   </div>
                   <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{member.email || 'No email'}</p>
+                  <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
+                    {member.lastSignInAt
+                      ? `Last sign-in: ${formatActivityDate(member.lastSignInAt)}`
+                      : `Never signed in${member.invitedAt ? ` · invited ${formatActivityDate(member.invitedAt)}` : ''}`}
+                  </p>
 
                   <div className="flex flex-wrap items-center gap-1 mt-2">
                     {member.servantRoles.length > 0 ? (
@@ -825,8 +934,8 @@ export const MembersChat = () => {
 
                   <CalendarAccessControl member={member} onChanged={load} />
 
-                  {member.email && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {member.email && !member.isDisabled && (
                       <button
                         type="button"
                         onClick={() => setResettingPassword(member)}
@@ -834,17 +943,18 @@ export const MembersChat = () => {
                       >
                         Reset password
                       </button>
-                      {member.invitedAt && !member.lastSignInAt && (
-                        <button
-                          type="button"
-                          onClick={() => setResendingInvite(member)}
-                          className="text-xs px-2.5 py-1.5 rounded-lg font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-900/20 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
-                        >
-                          Resend invite
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    )}
+                    {member.email && member.invitedAt && !member.lastSignInAt && !member.isDisabled && (
+                      <button
+                        type="button"
+                        onClick={() => setResendingInvite(member)}
+                        className="text-xs px-2.5 py-1.5 rounded-lg font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-900/20 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
+                      >
+                        Resend invite
+                      </button>
+                    )}
+                    <AccountStatusControl member={member} onChanged={load} />
+                  </div>
 
                   <div className="mt-2 pt-2 border-t border-gray-100 dark:border-neutral-700">
                     <ChatStatus member={member} />

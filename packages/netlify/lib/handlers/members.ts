@@ -5,8 +5,35 @@ import { audit } from '../audit';
 import { requireAdmin } from '../auth';
 import type { Deps } from '../deps';
 import { HttpError, json, parseJsonBody, requireUuid } from '../http';
+import { ProvisionerError } from '../provisioner';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const INACTIVITY_DAYS = 365;
+const INACTIVITY_MS = INACTIVITY_DAYS * 24 * 60 * 60 * 1000;
+// 100 years: Supabase Auth's standard way to indefinitely disable an account.
+const DISABLE_BAN_DURATION = '876000h';
+const DEFAULT_SWEEP_BUDGET_MS = 20_000;
+
+function getBannedUntil(user: User | undefined): string | null {
+  // The admin API returns banned_until, but supabase-js's User type omits it.
+  return (user as (User & { banned_until?: string | null }) | undefined)?.banned_until ?? null;
+}
+
+function isUserBanned(user: User | undefined, now: Date): boolean {
+  const bannedUntil = getBannedUntil(user);
+  return bannedUntil ? new Date(bannedUntil).getTime() > now.getTime() : false;
+}
+
+function getLastActivityAt(user: User | undefined): string | null {
+  if (!user) return null;
+  return user.last_sign_in_at ?? user.invited_at ?? user.created_at ?? null;
+}
+
+function isUserInactive(user: User | undefined, now: Date): boolean {
+  const lastActivity = getLastActivityAt(user);
+  if (!lastActivity) return false;
+  return now.getTime() - new Date(lastActivity).getTime() >= INACTIVITY_MS;
+}
 
 type DeliveryMode = 'email' | 'link';
 
@@ -50,21 +77,30 @@ export async function listMembers(event: HandlerEvent, deps: Deps) {
   const users = new Map(authUsers.map((u) => [u.id, u]));
   const ids = new Set([...users.keys(), ...profiles.keys()]);
 
+  const now = deps.now();
   const members = [...ids].map((id) => {
     const user = users.get(id);
     const profile = profiles.get(id);
     const link = matrix.get(id);
+    const isAdmin = profile?.is_admin === true;
+    const bannedUntil = getBannedUntil(user);
+    const isDisabled = isUserBanned(user, now);
+    const isInactive = !isDisabled && !isAdmin && isUserInactive(user, now);
     return {
       id,
       email: user?.email ?? null,
+      createdAt: user?.created_at ?? null,
       invitedAt: user?.invited_at ?? null,
       emailConfirmedAt: user?.email_confirmed_at ?? null,
       lastSignInAt: user?.last_sign_in_at ?? null,
+      bannedUntil,
+      isDisabled,
+      isInactive,
       hasProfile: Boolean(profile),
       name: profile?.name ?? null,
       avatarUrl: profile?.avatar_url ?? null,
       servantRoles: profile?.servant_roles ?? [],
-      isAdmin: profile?.is_admin === true,
+      isAdmin,
       hiddenFromDirectory: profile?.hidden_from_directory === true,
       calendarAccess: profile?.calendar_access ?? 'all',
       hasPassword: profile?.has_password === true,
@@ -380,4 +416,193 @@ export async function setCalendarAccess(event: HandlerEvent, deps: Deps) {
     details: { before: before.calendar_access ?? 'all', after: calendarAccess },
   });
   return json(200, { profileId, calendarAccess });
+}
+
+interface DisableAccountResult {
+  matrixDisabled: boolean;
+  matrixDisableError: string | null;
+}
+
+async function disableUserAccount(
+  deps: Deps,
+  params: { actorId: string | null; profileId: string; reason: string; lastActivityAt?: string | null },
+): Promise<DisableAccountResult> {
+  const { actorId, profileId, reason, lastActivityAt = null } = params;
+
+  const { error: banError } = await deps.db.auth.admin.updateUserById(profileId, {
+    ban_duration: DISABLE_BAN_DURATION,
+  });
+  if (banError) {
+    await audit(deps.db, {
+      actorId,
+      action: 'members.disable',
+      outcome: 'failure',
+      targetProfileId: profileId,
+      details: { reason, error: banError.code ?? 'auth_ban_failed' },
+    });
+    throw new HttpError(502, 'disable_failed', 'Could not disable this account');
+  }
+
+  // Hide disabled members from the directory automatically.
+  await deps.db.from('profiles').update({ hidden_from_directory: true }).eq('id', profileId);
+
+  // Also disable any active managed Matrix chat account.
+  let matrixDisabled = false;
+  let matrixDisableError: string | null = null;
+  let targetMatrixUserId: string | null = null;
+
+  const { data: matrixRow } = await deps.db
+    .from('matrix_accounts')
+    .select('id, matrix_user_id, origin, status')
+    .eq('profile_id', profileId)
+    .maybeSingle();
+
+  if (matrixRow && matrixRow.origin === 'provisioned' && matrixRow.status === 'active') {
+    targetMatrixUserId = matrixRow.matrix_user_id;
+    try {
+      await deps.provisioner.setAccountLocked({
+        profileId,
+        userId: matrixRow.matrix_user_id,
+        locked: true,
+      });
+      const { error: matrixDbError } = await deps.db
+        .from('matrix_accounts')
+        .update({ status: 'disabled', last_error_code: null, updated_at: deps.now().toISOString() })
+        .eq('id', matrixRow.id);
+      if (matrixDbError) {
+        matrixDisableError = 'db_write_failed';
+      } else {
+        matrixDisabled = true;
+      }
+    } catch (error) {
+      matrixDisableError = error instanceof ProvisionerError ? error.code : 'provisioner_error';
+    }
+  }
+
+  await audit(deps.db, {
+    actorId,
+    action: 'members.disable',
+    outcome: 'success',
+    targetProfileId: profileId,
+    targetMatrixUserId,
+    details: {
+      reason,
+      ...(lastActivityAt ? { lastActivityAt } : {}),
+      matrixDisabled,
+      ...(matrixDisableError ? { matrixDisableError } : {}),
+    },
+  });
+
+  return { matrixDisabled, matrixDisableError };
+}
+
+export async function setMemberStatus(event: HandlerEvent, deps: Deps) {
+  const admin = await requireAdmin(event, deps.db, 'members.status');
+  const body = parseJsonBody(event);
+  const profileId = requireUuid(body.profileId, 'profileId');
+
+  const action = body.action;
+  if (action !== 'disable' && action !== 'enable') {
+    throw new HttpError(400, 'invalid_action', 'action must be disable or enable');
+  }
+
+  const { data: userData, error: userError } = await deps.db.auth.admin.getUserById(profileId);
+  if (userError || !userData.user) {
+    throw new HttpError(404, 'member_not_found', 'Member not found');
+  }
+
+  if (action === 'disable') {
+    if (profileId === admin.id) {
+      throw new HttpError(409, 'cannot_disable_self', 'You cannot disable your own account');
+    }
+    const { data: profile, error: profileError } = await deps.db
+      .from('profiles')
+      .select('is_admin')
+      .eq('id', profileId)
+      .maybeSingle();
+    if (profileError) throw new HttpError(502, 'db_read_failed', 'Could not load member');
+    if (profile?.is_admin === true) {
+      throw new HttpError(409, 'cannot_disable_admin', 'Website admins cannot be disabled here');
+    }
+
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 64) : 'manual';
+    const result = await disableUserAccount(deps, {
+      actorId: admin.id,
+      profileId,
+      reason,
+      lastActivityAt: getLastActivityAt(userData.user),
+    });
+    return json(200, {
+      profileId,
+      isDisabled: true,
+      matrixDisabled: result.matrixDisabled,
+      ...(result.matrixDisableError ? { matrixDisableError: result.matrixDisableError } : {}),
+    });
+  }
+
+  const { error: unbanError } = await deps.db.auth.admin.updateUserById(profileId, {
+    ban_duration: 'none',
+  });
+  if (unbanError) {
+    await audit(deps.db, {
+      actorId: admin.id,
+      action: 'members.enable',
+      outcome: 'failure',
+      targetProfileId: profileId,
+      details: { error: unbanError.code ?? 'auth_unban_failed' },
+    });
+    throw new HttpError(502, 'enable_failed', 'Could not re-enable this account');
+  }
+
+  await deps.db.from('profiles').update({ hidden_from_directory: false }).eq('id', profileId);
+
+  await audit(deps.db, {
+    actorId: admin.id,
+    action: 'members.enable',
+    outcome: 'success',
+    targetProfileId: profileId,
+  });
+  return json(200, { profileId, isDisabled: false });
+}
+
+/**
+ * Scheduled job: disables non-admin accounts that have not signed in (or never
+ * signed in since being invited/created) for at least INACTIVITY_DAYS (365 days).
+ */
+export async function disableInactiveAccounts(deps: Deps, { budgetMs = DEFAULT_SWEEP_BUDGET_MS } = {}) {
+  const result = { checked: 0, disabled: 0, matrixDisabled: 0, failed: 0 };
+  const now = deps.now();
+  const stopAt = now.getTime() + budgetMs;
+
+  const [authUsers, profilesResult] = await Promise.all([
+    listAllAuthUsers(deps),
+    deps.db.from('profiles').select('id, is_admin'),
+  ]);
+  if (profilesResult.error) throw new Error(`Could not read profiles: ${profilesResult.error.code}`);
+
+  const adminIds = new Set(profilesResult.data.filter((p) => p.is_admin === true).map((p) => p.id));
+
+  for (const user of authUsers) {
+    if (deps.now().getTime() >= stopAt) break;
+    result.checked++;
+
+    if (isUserBanned(user, now)) continue;
+    if (adminIds.has(user.id)) continue;
+    if (!isUserInactive(user, now)) continue;
+
+    try {
+      const outcome = await disableUserAccount(deps, {
+        actorId: null,
+        profileId: user.id,
+        reason: 'inactivity_365d',
+        lastActivityAt: getLastActivityAt(user),
+      });
+      result.disabled++;
+      if (outcome.matrixDisabled) result.matrixDisabled++;
+    } catch {
+      result.failed++;
+    }
+  }
+
+  return result;
 }

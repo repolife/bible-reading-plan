@@ -728,9 +728,13 @@ const AccountStatusControl = ({ member, onChanged }) => {
         },
       })
       if (action === 'disable') {
-        if (data.matrixDisableError) {
+        if (data.matrixDisableError || data.directoryUpdateError) {
+          const issues = [
+            data.matrixDisableError ? `Matrix chat (${data.matrixDisableError})` : null,
+            data.directoryUpdateError ? `Directory visibility (${data.directoryUpdateError})` : null,
+          ].filter(Boolean)
           toast.warning(
-            `Website account disabled, but Matrix chat could not be disabled (${data.matrixDisableError}). You can retry disabling chat below.`
+            `Website account disabled, but could not finish: ${issues.join(', ')}. You can retry below.`
           )
         } else {
           toast.success(
@@ -739,6 +743,10 @@ const AccountStatusControl = ({ member, onChanged }) => {
               : `${member.name || member.email} disabled`
           )
         }
+      } else if (data.directoryUpdateError) {
+        toast.warning(
+          `Website account re-enabled, but Directory visibility could not be updated (${data.directoryUpdateError}).`
+        )
       } else {
         toast.success(`${member.name || member.email} re-enabled`)
       }

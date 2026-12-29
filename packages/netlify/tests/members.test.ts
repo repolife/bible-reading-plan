@@ -445,4 +445,38 @@ describe('disableInactiveAccounts scheduled sweep', () => {
     await db.auth.admin.updateUserById(member.id, { ban_duration: 'none' });
     await db.from('profiles').update({ hidden_from_directory: false }).eq('id', member.id);
   });
+
+  it('reconciles unfinished Matrix lock and directory hide for already-banned accounts', async () => {
+    const provisioner = new FakeProvisioner();
+    const localDeps = makeDeps(provisioner);
+    const partial = await createTestUser({ name: 'Partial Disable' });
+
+    const prov = await call(adminMatrix, localDeps, {
+      token: admin.token,
+      body: { action: 'provision', profileId: partial.id, localpart: `recon_${partial.id.slice(0, 8)}` },
+    });
+    expect(prov.status).toBe(201);
+
+    // Simulate a previous sweep where Auth ban succeeded but Matrix lock and
+    // directory hide did not complete.
+    await db.auth.admin.updateUserById(partial.id, { ban_duration: '876000h' });
+
+    const summary = await disableInactiveAccounts(localDeps);
+    expect(summary.reconciled).toBeGreaterThanOrEqual(1);
+    expect(summary.matrixDisabled).toBeGreaterThanOrEqual(1);
+
+    const { data: profile } = await db
+      .from('profiles')
+      .select('hidden_from_directory')
+      .eq('id', partial.id)
+      .single();
+    expect(profile!.hidden_from_directory).toBe(true);
+
+    const { data: matrixRow } = await db
+      .from('matrix_accounts')
+      .select('status')
+      .eq('profile_id', partial.id)
+      .single();
+    expect(matrixRow!.status).toBe('disabled');
+  });
 });

@@ -7,7 +7,7 @@ import { disableInactiveAccounts } from '../lib/handlers/members';
 export default async () => {
   const result = await disableInactiveAccounts(loadDeps());
   // Counts only; never emails or names.
-  if (result.disabled || result.failed) {
+  if (result.disabled || result.reconciled || result.failed) {
     console.log('disable-inactive-accounts', JSON.stringify(result));
   }
   return new Response(null, { status: 204 });

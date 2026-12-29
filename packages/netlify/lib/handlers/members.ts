@@ -421,6 +421,45 @@ export async function setCalendarAccess(event: HandlerEvent, deps: Deps) {
 interface DisableAccountResult {
   matrixDisabled: boolean;
   matrixDisableError: string | null;
+  directoryUpdateError: string | null;
+}
+
+async function lockManagedMatrixAccount(
+  deps: Deps,
+  profileId: string,
+): Promise<{ matrixDisabled: boolean; matrixDisableError: string | null; targetMatrixUserId: string | null }> {
+  const { data: matrixRow, error: matrixLookupError } = await deps.db
+    .from('matrix_accounts')
+    .select('id, matrix_user_id, origin, status')
+    .eq('profile_id', profileId)
+    .maybeSingle();
+
+  if (matrixLookupError) {
+    return { matrixDisabled: false, matrixDisableError: 'db_read_failed', targetMatrixUserId: null };
+  }
+
+  if (!matrixRow || matrixRow.origin !== 'provisioned' || matrixRow.status !== 'active') {
+    return { matrixDisabled: false, matrixDisableError: null, targetMatrixUserId: null };
+  }
+
+  try {
+    await deps.provisioner.setAccountLocked({
+      profileId,
+      userId: matrixRow.matrix_user_id,
+      locked: true,
+    });
+    const { error: matrixDbError } = await deps.db
+      .from('matrix_accounts')
+      .update({ status: 'disabled', last_error_code: null, updated_at: deps.now().toISOString() })
+      .eq('id', matrixRow.id);
+    if (matrixDbError) {
+      return { matrixDisabled: false, matrixDisableError: 'db_write_failed', targetMatrixUserId: matrixRow.matrix_user_id };
+    }
+    return { matrixDisabled: true, matrixDisableError: null, targetMatrixUserId: matrixRow.matrix_user_id };
+  } catch (error) {
+    const code = error instanceof ProvisionerError ? error.code : 'provisioner_error';
+    return { matrixDisabled: false, matrixDisableError: code, targetMatrixUserId: matrixRow.matrix_user_id };
+  }
 }
 
 async function disableUserAccount(
@@ -444,56 +483,33 @@ async function disableUserAccount(
   }
 
   // Hide disabled members from the directory automatically.
-  await deps.db.from('profiles').update({ hidden_from_directory: true }).eq('id', profileId);
+  const { error: directoryError } = await deps.db
+    .from('profiles')
+    .update({ hidden_from_directory: true })
+    .eq('id', profileId);
+  const directoryUpdateError = directoryError ? (directoryError.code ?? 'db_write_failed') : null;
 
   // Also disable any active managed Matrix chat account.
-  let matrixDisabled = false;
-  let matrixDisableError: string | null = null;
-  let targetMatrixUserId: string | null = null;
+  const { matrixDisabled, matrixDisableError, targetMatrixUserId } = await lockManagedMatrixAccount(deps, profileId);
 
-  const { data: matrixRow } = await deps.db
-    .from('matrix_accounts')
-    .select('id, matrix_user_id, origin, status')
-    .eq('profile_id', profileId)
-    .maybeSingle();
-
-  if (matrixRow && matrixRow.origin === 'provisioned' && matrixRow.status === 'active') {
-    targetMatrixUserId = matrixRow.matrix_user_id;
-    try {
-      await deps.provisioner.setAccountLocked({
-        profileId,
-        userId: matrixRow.matrix_user_id,
-        locked: true,
-      });
-      const { error: matrixDbError } = await deps.db
-        .from('matrix_accounts')
-        .update({ status: 'disabled', last_error_code: null, updated_at: deps.now().toISOString() })
-        .eq('id', matrixRow.id);
-      if (matrixDbError) {
-        matrixDisableError = 'db_write_failed';
-      } else {
-        matrixDisabled = true;
-      }
-    } catch (error) {
-      matrixDisableError = error instanceof ProvisionerError ? error.code : 'provisioner_error';
-    }
-  }
-
+  const partialFailure = Boolean(directoryUpdateError || matrixDisableError);
   await audit(deps.db, {
     actorId,
     action: 'members.disable',
-    outcome: 'success',
+    outcome: partialFailure ? 'failure' : 'success',
     targetProfileId: profileId,
     targetMatrixUserId,
     details: {
       reason,
+      authDisabled: true,
       ...(lastActivityAt ? { lastActivityAt } : {}),
       matrixDisabled,
       ...(matrixDisableError ? { matrixDisableError } : {}),
+      ...(directoryUpdateError ? { directoryUpdateError } : {}),
     },
   });
 
-  return { matrixDisabled, matrixDisableError };
+  return { matrixDisabled, matrixDisableError, directoryUpdateError };
 }
 
 export async function setMemberStatus(event: HandlerEvent, deps: Deps) {
@@ -537,6 +553,7 @@ export async function setMemberStatus(event: HandlerEvent, deps: Deps) {
       isDisabled: true,
       matrixDisabled: result.matrixDisabled,
       ...(result.matrixDisableError ? { matrixDisableError: result.matrixDisableError } : {}),
+      ...(result.directoryUpdateError ? { directoryUpdateError: result.directoryUpdateError } : {}),
     });
   }
 
@@ -554,40 +571,110 @@ export async function setMemberStatus(event: HandlerEvent, deps: Deps) {
     throw new HttpError(502, 'enable_failed', 'Could not re-enable this account');
   }
 
-  await deps.db.from('profiles').update({ hidden_from_directory: false }).eq('id', profileId);
+  const { error: directoryError } = await deps.db
+    .from('profiles')
+    .update({ hidden_from_directory: false })
+    .eq('id', profileId);
+  const directoryUpdateError = directoryError ? (directoryError.code ?? 'db_write_failed') : null;
 
   await audit(deps.db, {
     actorId: admin.id,
     action: 'members.enable',
-    outcome: 'success',
+    outcome: directoryUpdateError ? 'failure' : 'success',
     targetProfileId: profileId,
+    details: {
+      authEnabled: true,
+      ...(directoryUpdateError ? { directoryUpdateError } : {}),
+    },
   });
-  return json(200, { profileId, isDisabled: false });
+  return json(200, {
+    profileId,
+    isDisabled: false,
+    ...(directoryUpdateError ? { directoryUpdateError } : {}),
+  });
 }
 
 /**
  * Scheduled job: disables non-admin accounts that have not signed in (or never
- * signed in since being invited/created) for at least INACTIVITY_DAYS (90 days).
+ * signed in since being invited/created) for at least INACTIVITY_DAYS (90 days),
+ * and reconciles unfinished Matrix-lock / directory-hide steps for already-banned
+ * non-admin accounts.
  */
 export async function disableInactiveAccounts(deps: Deps, { budgetMs = DEFAULT_SWEEP_BUDGET_MS } = {}) {
-  const result = { checked: 0, disabled: 0, matrixDisabled: 0, failed: 0 };
+  const result = { checked: 0, disabled: 0, reconciled: 0, matrixDisabled: 0, failed: 0 };
   const now = deps.now();
   const stopAt = now.getTime() + budgetMs;
 
-  const [authUsers, profilesResult] = await Promise.all([
+  const [authUsers, profilesResult, activeMatrixResult] = await Promise.all([
     listAllAuthUsers(deps),
-    deps.db.from('profiles').select('id, is_admin'),
+    deps.db.from('profiles').select('id, is_admin, hidden_from_directory'),
+    deps.db
+      .from('matrix_accounts')
+      .select('profile_id')
+      .eq('origin', 'provisioned')
+      .eq('status', 'active'),
   ]);
   if (profilesResult.error) throw new Error(`Could not read profiles: ${profilesResult.error.code}`);
+  if (activeMatrixResult.error) throw new Error(`Could not read matrix_accounts: ${activeMatrixResult.error.code}`);
 
-  const adminIds = new Set(profilesResult.data.filter((p) => p.is_admin === true).map((p) => p.id));
+  const profilesById = new Map(profilesResult.data.map((p) => [p.id, p]));
+  const activeMatrixProfileIds = new Set(activeMatrixResult.data.map((m) => m.profile_id));
 
   for (const user of authUsers) {
     if (deps.now().getTime() >= stopAt) break;
     result.checked++;
 
-    if (isUserBanned(user, now)) continue;
-    if (adminIds.has(user.id)) continue;
+    const profile = profilesById.get(user.id);
+    if (profile?.is_admin === true) continue;
+
+    if (isUserBanned(user, now)) {
+      // Reconcile unfinished disable steps (e.g. after a transient provisioner
+      // or DB error) without touching the Auth ban.
+      const needsDirectoryHide = Boolean(profile && profile.hidden_from_directory !== true);
+      const needsMatrixLock = activeMatrixProfileIds.has(user.id);
+      if (!needsDirectoryHide && !needsMatrixLock) continue;
+
+      let directoryUpdateError: string | null = null;
+      if (needsDirectoryHide) {
+        const { error } = await deps.db
+          .from('profiles')
+          .update({ hidden_from_directory: true })
+          .eq('id', user.id);
+        if (error) directoryUpdateError = error.code ?? 'db_write_failed';
+      }
+
+      let matrixDisabled = false;
+      let matrixDisableError: string | null = null;
+      let targetMatrixUserId: string | null = null;
+      if (needsMatrixLock) {
+        const lockResult = await lockManagedMatrixAccount(deps, user.id);
+        matrixDisabled = lockResult.matrixDisabled;
+        matrixDisableError = lockResult.matrixDisableError;
+        targetMatrixUserId = lockResult.targetMatrixUserId;
+        if (matrixDisabled) result.matrixDisabled++;
+      }
+
+      const partialFailure = Boolean(directoryUpdateError || matrixDisableError);
+      await audit(deps.db, {
+        actorId: null,
+        action: 'members.disable_reconcile',
+        outcome: partialFailure ? 'failure' : 'success',
+        targetProfileId: user.id,
+        targetMatrixUserId,
+        details: {
+          matrixDisabled,
+          ...(matrixDisableError ? { matrixDisableError } : {}),
+          ...(directoryUpdateError ? { directoryUpdateError } : {}),
+        },
+      });
+      if (partialFailure) {
+        result.failed++;
+      } else {
+        result.reconciled++;
+      }
+      continue;
+    }
+
     if (!isUserInactive(user, now)) continue;
 
     try {
@@ -599,6 +686,7 @@ export async function disableInactiveAccounts(deps: Deps, { budgetMs = DEFAULT_S
       });
       result.disabled++;
       if (outcome.matrixDisabled) result.matrixDisabled++;
+      if (outcome.matrixDisableError || outcome.directoryUpdateError) result.failed++;
     } catch {
       result.failed++;
     }

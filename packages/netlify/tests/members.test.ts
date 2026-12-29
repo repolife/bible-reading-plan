@@ -2,7 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminMatrix } from '../lib/handlers/adminMatrix';
 import { getMemberMatrix, memberMatrixAction } from '../lib/handlers/memberMatrix';
-import { inviteMember, listMembers, resetMemberPassword, setCalendarAccess, setServantRoles } from '../lib/handlers/members';
+import {
+  disableInactiveAccounts,
+  INACTIVITY_DAYS,
+  inviteMember,
+  listMembers,
+  resetMemberPassword,
+  setCalendarAccess,
+  setMemberStatus,
+  setServantRoles,
+} from '../lib/handlers/members';
 import { auditRows, call, cleanupUsers, createTestUser, db, FakeProvisioner, makeDeps, trackUserId, type TestUser } from './helpers';
 
 let admin: TestUser;
@@ -21,6 +30,7 @@ describe('authorization on every admin endpoint', () => {
     { name: 'admin-invite', fn: inviteMember, body: { email: 'x@example.test' } },
     { name: 'admin-servant-roles', fn: setServantRoles, body: { profileId: randomUUID(), roles: [] } },
     { name: 'admin-calendar-access', fn: setCalendarAccess, body: { profileId: randomUUID(), calendarAccess: 'teen_only' } },
+    { name: 'admin-member-status', fn: setMemberStatus, body: { profileId: randomUUID(), action: 'disable' } },
     { name: 'admin-matrix', fn: adminMatrix, body: { action: 'provision', profileId: randomUUID(), localpart: 'abc' } },
     { name: 'admin-password-reset', fn: resetMemberPassword, body: { profileId: randomUUID(), mode: 'link' } },
   ];
@@ -296,5 +306,177 @@ describe('admin-password-reset', () => {
       body: { profileId: member.id, mode: 'direct' },
     });
     expect(badMode.status).toBe(400);
+  });
+});
+
+describe('admin-member-status', () => {
+  it('disables a member, hides them from directory, locks managed Matrix chat, and can re-enable them', async () => {
+    const provisioner = new FakeProvisioner();
+    const localDeps = makeDeps(provisioner);
+    const target = await createTestUser({ name: 'Inactive Target' });
+
+    // Give target an active managed Matrix account.
+    const prov = await call(adminMatrix, localDeps, {
+      token: admin.token,
+      body: { action: 'provision', profileId: target.id, localpart: `inact_${target.id.slice(0, 8)}` },
+    });
+    expect(prov.status).toBe(201);
+
+    const disabled = await call(setMemberStatus, localDeps, {
+      token: admin.token,
+      body: { profileId: target.id, action: 'disable', reason: 'inactivity' },
+    });
+    expect(disabled.status).toBe(200);
+    expect(disabled.body).toEqual({ profileId: target.id, isDisabled: true, matrixDisabled: true });
+
+    const { data: authAfterDisable } = await db.auth.admin.getUserById(target.id);
+    const bannedUntil = (authAfterDisable.user as { banned_until?: string | null })?.banned_until;
+    expect(bannedUntil && new Date(bannedUntil).getTime() > Date.now()).toBe(true);
+
+    const { data: profileAfterDisable } = await db
+      .from('profiles')
+      .select('hidden_from_directory')
+      .eq('id', target.id)
+      .single();
+    expect(profileAfterDisable!.hidden_from_directory).toBe(true);
+
+    const { data: matrixAfterDisable } = await db
+      .from('matrix_accounts')
+      .select('status')
+      .eq('profile_id', target.id)
+      .single();
+    expect(matrixAfterDisable!.status).toBe('disabled');
+
+    const listed = await call(listMembers, localDeps, { token: admin.token });
+    const row = listed.body.members.find((m: { id: string }) => m.id === target.id);
+    expect(row.isDisabled).toBe(true);
+
+    const enabled = await call(setMemberStatus, localDeps, {
+      token: admin.token,
+      body: { profileId: target.id, action: 'enable' },
+    });
+    expect(enabled.status).toBe(200);
+    expect(enabled.body).toEqual({ profileId: target.id, isDisabled: false });
+
+    const { data: profileAfterEnable } = await db
+      .from('profiles')
+      .select('hidden_from_directory')
+      .eq('id', target.id)
+      .single();
+    expect(profileAfterEnable!.hidden_from_directory).toBe(false);
+
+    const logs = await auditRows(target.id);
+    expect(logs.some((r) => r.action === 'members.disable' && r.outcome === 'success')).toBe(true);
+    expect(logs.some((r) => r.action === 'members.enable' && r.outcome === 'success')).toBe(true);
+  });
+
+  it('refuses to disable self or another website admin', async () => {
+    const otherAdmin = await createTestUser({ admin: true, name: 'Second Admin' });
+    const selfRes = await call(setMemberStatus, deps, {
+      token: admin.token,
+      body: { profileId: admin.id, action: 'disable' },
+    });
+    expect(selfRes.status).toBe(409);
+    expect(selfRes.body.error).toBe('cannot_disable_self');
+
+    const otherAdminRes = await call(setMemberStatus, deps, {
+      token: admin.token,
+      body: { profileId: otherAdmin.id, action: 'disable' },
+    });
+    expect(otherAdminRes.status).toBe(409);
+    expect(otherAdminRes.body.error).toBe('cannot_disable_admin');
+  });
+
+  it('validates action and member existence', async () => {
+    const badAction = await call(setMemberStatus, deps, {
+      token: admin.token,
+      body: { profileId: member.id, action: 'delete' },
+    });
+    expect(badAction.status).toBe(400);
+
+    const missing = await call(setMemberStatus, deps, {
+      token: admin.token,
+      body: { profileId: randomUUID(), action: 'disable' },
+    });
+    expect(missing.status).toBe(404);
+  });
+});
+
+describe('disableInactiveAccounts scheduled sweep', () => {
+  it('disables non-admin accounts inactive for over 90 days (including never-signed-in) and skips admins', async () => {
+    const provisioner = new FakeProvisioner();
+    const staleMember = await createTestUser({ name: 'Stale Member' });
+    const neverSignedInEmail = `never-${randomUUID()}@example.test`;
+    const inviteRes = await call(inviteMember, deps, {
+      token: admin.token,
+      body: { email: neverSignedInEmail, name: 'Never Signed In', mode: 'link' },
+    });
+    expect(inviteRes.status).toBe(201);
+    const neverSignedInId = inviteRes.body.id as string;
+    trackUserId(neverSignedInId);
+
+    const future = new Date(Date.now() + (INACTIVITY_DAYS + 2) * 24 * 60 * 60 * 1000);
+    const futureDeps = makeDeps(provisioner, { now: () => future });
+
+    // Before sweep, admin list flags staleMember as inactive in the future clock.
+    const preList = await call(listMembers, futureDeps, { token: admin.token });
+    expect(preList.body.members.find((m: { id: string }) => m.id === staleMember.id).isInactive).toBe(true);
+    expect(preList.body.members.find((m: { id: string }) => m.id === admin.id).isInactive).toBe(false);
+
+    const summary = await disableInactiveAccounts(futureDeps);
+    expect(summary.disabled).toBeGreaterThanOrEqual(2);
+    expect(summary.failed).toBe(0);
+
+    // Stale member and never-signed-in member are both banned and hidden.
+    for (const id of [staleMember.id, neverSignedInId]) {
+      const { data: u } = await db.auth.admin.getUserById(id);
+      const bannedUntil = (u.user as { banned_until?: string | null })?.banned_until;
+      expect(bannedUntil && new Date(bannedUntil).getTime() > future.getTime()).toBe(true);
+      const { data: p } = await db.from('profiles').select('hidden_from_directory').eq('id', id).single();
+      expect(p!.hidden_from_directory).toBe(true);
+    }
+
+    // Admin is untouched.
+    const { data: adminAuth } = await db.auth.admin.getUserById(admin.id);
+    const adminBanned = (adminAuth.user as { banned_until?: string | null })?.banned_until;
+    expect(adminBanned ? new Date(adminBanned).getTime() <= future.getTime() : true).toBe(true);
+
+    // Re-enable shared member fixture if swept so any subsequent tests stay clean.
+    await db.auth.admin.updateUserById(member.id, { ban_duration: 'none' });
+    await db.from('profiles').update({ hidden_from_directory: false }).eq('id', member.id);
+  });
+
+  it('reconciles unfinished Matrix lock and directory hide for already-banned accounts', async () => {
+    const provisioner = new FakeProvisioner();
+    const localDeps = makeDeps(provisioner);
+    const partial = await createTestUser({ name: 'Partial Disable' });
+
+    const prov = await call(adminMatrix, localDeps, {
+      token: admin.token,
+      body: { action: 'provision', profileId: partial.id, localpart: `recon_${partial.id.slice(0, 8)}` },
+    });
+    expect(prov.status).toBe(201);
+
+    // Simulate a previous sweep where Auth ban succeeded but Matrix lock and
+    // directory hide did not complete.
+    await db.auth.admin.updateUserById(partial.id, { ban_duration: '876000h' });
+
+    const summary = await disableInactiveAccounts(localDeps);
+    expect(summary.reconciled).toBeGreaterThanOrEqual(1);
+    expect(summary.matrixDisabled).toBeGreaterThanOrEqual(1);
+
+    const { data: profile } = await db
+      .from('profiles')
+      .select('hidden_from_directory')
+      .eq('id', partial.id)
+      .single();
+    expect(profile!.hidden_from_directory).toBe(true);
+
+    const { data: matrixRow } = await db
+      .from('matrix_accounts')
+      .select('status')
+      .eq('profile_id', partial.id)
+      .single();
+    expect(matrixRow!.status).toBe('disabled');
   });
 });

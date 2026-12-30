@@ -439,18 +439,43 @@ async function setManagedMatrixAccountLocked(
     return { matrixChanged: false, matrixError: 'db_read_failed', targetMatrixUserId: null };
   }
 
-  const expectedStatus = locked ? 'active' : 'disabled';
-  const targetStatus = locked ? 'disabled' : 'active';
-  if (!matrixRow || matrixRow.origin !== 'provisioned' || matrixRow.status !== expectedStatus) {
+  const eligible = locked
+    ? matrixRow?.origin === 'provisioned' && (matrixRow.status === 'active' || matrixRow.status === 'disabled')
+    : matrixRow?.origin === 'provisioned' && matrixRow.status === 'disabled';
+  if (!matrixRow || !eligible) {
     return { matrixChanged: false, matrixError: null, targetMatrixUserId: null };
   }
 
+  const targetStatus = locked ? 'disabled' : 'active';
   try {
     await deps.provisioner.setAccountLocked({
       profileId,
       userId: matrixRow.matrix_user_id,
       locked,
     });
+
+    // Guard against a concurrent disable racing an enable: if Auth is banned
+    // again after unlocking Matrix, re-lock Matrix instead of writing 'active'.
+    if (!locked) {
+      const { data: freshAuth, error: freshAuthError } = await deps.db.auth.admin.getUserById(profileId);
+      if (freshAuthError || isUserBanned(freshAuth?.user, deps.now())) {
+        try {
+          await deps.provisioner.setAccountLocked({
+            profileId,
+            userId: matrixRow.matrix_user_id,
+            locked: true,
+          });
+        } catch {
+          // Best-effort re-lock; report failure so the caller knows state may need repair.
+        }
+        return {
+          matrixChanged: false,
+          matrixError: freshAuthError ? 'auth_recheck_failed' : 'concurrent_disable',
+          targetMatrixUserId: matrixRow.matrix_user_id,
+        };
+      }
+    }
+
     const { error: matrixDbError } = await deps.db
       .from('matrix_accounts')
       .update({ status: targetStatus, last_error_code: null, updated_at: deps.now().toISOString() })

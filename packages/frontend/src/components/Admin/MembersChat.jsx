@@ -743,12 +743,20 @@ const AccountStatusControl = ({ member, onChanged }) => {
               : `${member.name || member.email} disabled`
           )
         }
-      } else if (data.directoryUpdateError) {
+      } else if (data.matrixEnableError || data.directoryUpdateError) {
+        const issues = [
+          data.matrixEnableError ? `Matrix chat (${data.matrixEnableError})` : null,
+          data.directoryUpdateError ? `Directory visibility (${data.directoryUpdateError})` : null,
+        ].filter(Boolean)
         toast.warning(
-          `Website account re-enabled, but Directory visibility could not be updated (${data.directoryUpdateError}).`
+          `Website account re-enabled, but could not finish: ${issues.join(', ')}.`
         )
       } else {
-        toast.success(`${member.name || member.email} re-enabled`)
+        toast.success(
+          data.matrixEnabled
+            ? `${member.name || member.email} re-enabled (website, directory & Matrix chat)`
+            : `${member.name || member.email} re-enabled`
+        )
       }
       setConfirmingDisable(false)
       onChanged()

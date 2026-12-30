@@ -356,7 +356,7 @@ describe('admin-member-status', () => {
       body: { profileId: target.id, action: 'enable' },
     });
     expect(enabled.status).toBe(200);
-    expect(enabled.body).toEqual({ profileId: target.id, isDisabled: false });
+    expect(enabled.body).toEqual({ profileId: target.id, isDisabled: false, matrixEnabled: true });
 
     const { data: profileAfterEnable } = await db
       .from('profiles')
@@ -364,6 +364,13 @@ describe('admin-member-status', () => {
       .eq('id', target.id)
       .single();
     expect(profileAfterEnable!.hidden_from_directory).toBe(false);
+
+    const { data: matrixAfterEnable } = await db
+      .from('matrix_accounts')
+      .select('status')
+      .eq('profile_id', target.id)
+      .single();
+    expect(matrixAfterEnable!.status).toBe('active');
 
     const logs = await auditRows(target.id);
     expect(logs.some((r) => r.action === 'members.disable' && r.outcome === 'success')).toBe(true);

@@ -424,10 +424,11 @@ interface DisableAccountResult {
   directoryUpdateError: string | null;
 }
 
-async function lockManagedMatrixAccount(
+async function setManagedMatrixAccountLocked(
   deps: Deps,
   profileId: string,
-): Promise<{ matrixDisabled: boolean; matrixDisableError: string | null; targetMatrixUserId: string | null }> {
+  locked: boolean,
+): Promise<{ matrixChanged: boolean; matrixError: string | null; targetMatrixUserId: string | null }> {
   const { data: matrixRow, error: matrixLookupError } = await deps.db
     .from('matrix_accounts')
     .select('id, matrix_user_id, origin, status')
@@ -435,30 +436,57 @@ async function lockManagedMatrixAccount(
     .maybeSingle();
 
   if (matrixLookupError) {
-    return { matrixDisabled: false, matrixDisableError: 'db_read_failed', targetMatrixUserId: null };
+    return { matrixChanged: false, matrixError: 'db_read_failed', targetMatrixUserId: null };
   }
 
-  if (!matrixRow || matrixRow.origin !== 'provisioned' || matrixRow.status !== 'active') {
-    return { matrixDisabled: false, matrixDisableError: null, targetMatrixUserId: null };
+  const eligible = locked
+    ? matrixRow?.origin === 'provisioned' && (matrixRow.status === 'active' || matrixRow.status === 'disabled')
+    : matrixRow?.origin === 'provisioned' && matrixRow.status === 'disabled';
+  if (!matrixRow || !eligible) {
+    return { matrixChanged: false, matrixError: null, targetMatrixUserId: null };
   }
 
+  const targetStatus = locked ? 'disabled' : 'active';
   try {
     await deps.provisioner.setAccountLocked({
       profileId,
       userId: matrixRow.matrix_user_id,
-      locked: true,
+      locked,
     });
+
+    // Guard against a concurrent disable racing an enable: if Auth is banned
+    // again after unlocking Matrix, re-lock Matrix instead of writing 'active'.
+    if (!locked) {
+      const { data: freshAuth, error: freshAuthError } = await deps.db.auth.admin.getUserById(profileId);
+      if (freshAuthError || isUserBanned(freshAuth?.user, deps.now())) {
+        try {
+          await deps.provisioner.setAccountLocked({
+            profileId,
+            userId: matrixRow.matrix_user_id,
+            locked: true,
+          });
+        } catch {
+          // Best-effort re-lock; report failure so the caller knows state may need repair.
+        }
+        return {
+          matrixChanged: false,
+          matrixError: freshAuthError ? 'auth_recheck_failed' : 'concurrent_disable',
+          targetMatrixUserId: matrixRow.matrix_user_id,
+        };
+      }
+    }
+
     const { error: matrixDbError } = await deps.db
       .from('matrix_accounts')
-      .update({ status: 'disabled', last_error_code: null, updated_at: deps.now().toISOString() })
+      .update({ status: targetStatus, last_error_code: null, updated_at: deps.now().toISOString() })
       .eq('id', matrixRow.id);
     if (matrixDbError) {
-      return { matrixDisabled: false, matrixDisableError: 'db_write_failed', targetMatrixUserId: matrixRow.matrix_user_id };
+      return { matrixChanged: false, matrixError: 'db_write_failed', targetMatrixUserId: matrixRow.matrix_user_id };
     }
-    return { matrixDisabled: true, matrixDisableError: null, targetMatrixUserId: matrixRow.matrix_user_id };
+    return { matrixChanged: true, matrixError: null, targetMatrixUserId: matrixRow.matrix_user_id };
   } catch (error) {
     const code = error instanceof ProvisionerError ? error.code : 'provisioner_error';
-    return { matrixDisabled: false, matrixDisableError: code, targetMatrixUserId: matrixRow.matrix_user_id };
+    return { matrixChanged: false, matrixError: code, targetMatrixUserId: matrixRow.matrix_user_id };
   }
 }
 
@@ -490,7 +518,11 @@ async function disableUserAccount(
   const directoryUpdateError = directoryError ? (directoryError.code ?? 'db_write_failed') : null;
 
   // Also disable any active managed Matrix chat account.
-  const { matrixDisabled, matrixDisableError, targetMatrixUserId } = await lockManagedMatrixAccount(deps, profileId);
+  const {
+    matrixChanged: matrixDisabled,
+    matrixError: matrixDisableError,
+    targetMatrixUserId,
+  } = await setManagedMatrixAccountLocked(deps, profileId, true);
 
   const partialFailure = Boolean(directoryUpdateError || matrixDisableError);
   await audit(deps.db, {
@@ -577,19 +609,32 @@ export async function setMemberStatus(event: HandlerEvent, deps: Deps) {
     .eq('id', profileId);
   const directoryUpdateError = directoryError ? (directoryError.code ?? 'db_write_failed') : null;
 
+  // Also unlock any disabled managed Matrix chat account.
+  const {
+    matrixChanged: matrixEnabled,
+    matrixError: matrixEnableError,
+    targetMatrixUserId,
+  } = await setManagedMatrixAccountLocked(deps, profileId, false);
+
+  const partialFailure = Boolean(directoryUpdateError || matrixEnableError);
   await audit(deps.db, {
     actorId: admin.id,
     action: 'members.enable',
-    outcome: directoryUpdateError ? 'failure' : 'success',
+    outcome: partialFailure ? 'failure' : 'success',
     targetProfileId: profileId,
+    targetMatrixUserId,
     details: {
       authEnabled: true,
+      matrixEnabled,
+      ...(matrixEnableError ? { matrixEnableError } : {}),
       ...(directoryUpdateError ? { directoryUpdateError } : {}),
     },
   });
   return json(200, {
     profileId,
     isDisabled: false,
+    matrixEnabled,
+    ...(matrixEnableError ? { matrixEnableError } : {}),
     ...(directoryUpdateError ? { directoryUpdateError } : {}),
   });
 }
@@ -647,9 +692,9 @@ export async function disableInactiveAccounts(deps: Deps, { budgetMs = DEFAULT_S
       let matrixDisableError: string | null = null;
       let targetMatrixUserId: string | null = null;
       if (needsMatrixLock) {
-        const lockResult = await lockManagedMatrixAccount(deps, user.id);
-        matrixDisabled = lockResult.matrixDisabled;
-        matrixDisableError = lockResult.matrixDisableError;
+        const lockResult = await setManagedMatrixAccountLocked(deps, user.id, true);
+        matrixDisabled = lockResult.matrixChanged;
+        matrixDisableError = lockResult.matrixError;
         targetMatrixUserId = lockResult.targetMatrixUserId;
         if (matrixDisabled) result.matrixDisabled++;
       }

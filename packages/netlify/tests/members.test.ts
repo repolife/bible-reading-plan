@@ -16,7 +16,8 @@ import { auditRows, call, cleanupUsers, createTestUser, db, FakeProvisioner, mak
 
 let admin: TestUser;
 let member: TestUser;
-const deps = makeDeps(new FakeProvisioner());
+const provisioner = new FakeProvisioner();
+const deps = makeDeps(provisioner);
 
 beforeAll(async () => {
   admin = await createTestUser({ admin: true, name: 'Test Admin' });
@@ -311,7 +312,6 @@ describe('admin-password-reset', () => {
 
 describe('admin-member-status', () => {
   it('disables a member, hides them from directory, locks managed Matrix chat, and can re-enable them', async () => {
-    const provisioner = new FakeProvisioner();
     const localDeps = makeDeps(provisioner);
     const target = await createTestUser({ name: 'Inactive Target' });
 
@@ -356,7 +356,7 @@ describe('admin-member-status', () => {
       body: { profileId: target.id, action: 'enable' },
     });
     expect(enabled.status).toBe(200);
-    expect(enabled.body).toEqual({ profileId: target.id, isDisabled: false });
+    expect(enabled.body).toEqual({ profileId: target.id, isDisabled: false, matrixEnabled: true });
 
     const { data: profileAfterEnable } = await db
       .from('profiles')
@@ -364,6 +364,13 @@ describe('admin-member-status', () => {
       .eq('id', target.id)
       .single();
     expect(profileAfterEnable!.hidden_from_directory).toBe(false);
+
+    const { data: matrixAfterEnable } = await db
+      .from('matrix_accounts')
+      .select('status')
+      .eq('profile_id', target.id)
+      .single();
+    expect(matrixAfterEnable!.status).toBe('active');
 
     const logs = await auditRows(target.id);
     expect(logs.some((r) => r.action === 'members.disable' && r.outcome === 'success')).toBe(true);
@@ -404,7 +411,6 @@ describe('admin-member-status', () => {
 
 describe('disableInactiveAccounts scheduled sweep', () => {
   it('disables non-admin accounts inactive for over 90 days (including never-signed-in) and skips admins', async () => {
-    const provisioner = new FakeProvisioner();
     const staleMember = await createTestUser({ name: 'Stale Member' });
     const neverSignedInEmail = `never-${randomUUID()}@example.test`;
     const inviteRes = await call(inviteMember, deps, {
@@ -447,7 +453,6 @@ describe('disableInactiveAccounts scheduled sweep', () => {
   });
 
   it('reconciles unfinished Matrix lock and directory hide for already-banned accounts', async () => {
-    const provisioner = new FakeProvisioner();
     const localDeps = makeDeps(provisioner);
     const partial = await createTestUser({ name: 'Partial Disable' });
 

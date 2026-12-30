@@ -5,7 +5,7 @@ import { FamilyGroupForm } from "../Form/FamilyGroupForm";
 import { useAuthStore } from "@store/useAuthStore";
 import { useProfileStore } from "@store/useProfileStore";
 import { ChatAccount } from "./ChatAccount";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/supabaseClient";
 
 const pages = [
@@ -16,10 +16,30 @@ const pages = [
 ];
 
 export const Account = () => {
-  const [activeTab, setActiveTab] = useState("Profile");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = pages.some((p) => p.key === searchParams.get("tab"))
+    ? searchParams.get("tab")
+    : "Profile";
+  const [activeTab, setActiveTab] = useState(initialTab);
   const { profile, fetchAndSetUserProfile } = useProfileStore();
   const user = useAuthStore.getState().user;
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const requestedTab = searchParams.get("tab");
+    if (requestedTab && pages.some((p) => p.key === requestedTab)) {
+      setActiveTab(requestedTab);
+    }
+  }, [searchParams]);
+
+  const handleTabChange = (key) => {
+    setActiveTab(key);
+    if (searchParams.has("tab")) {
+      const next = new URLSearchParams(searchParams);
+      next.set("tab", key);
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   useEffect(() => {
     if (user?.id) fetchAndSetUserProfile(user.id);
@@ -49,7 +69,7 @@ export const Account = () => {
         {pages.map(({ key }) => (
           <button
             key={key}
-            onClick={() => setActiveTab(key)}
+            onClick={() => handleTabChange(key)}
             className={`flex-1 py-2 text-xs font-medium rounded-lg transition-all ${
               activeTab === key
                 ? "bg-[#0e9496] text-white"

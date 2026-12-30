@@ -16,6 +16,7 @@ import { Directory } from "@components/Directory/Directory";
 import { Files } from "@components/Files/Files";
 import { MembersChat } from "@components/Admin/MembersChat";
 import { JoinChat } from "@components/Chat/JoinChat";
+import { ChatRecoveryBanner } from "@components/Chat/ChatRecoveryBanner";
 import { ProtectedRoute } from "@components/ProtectedRoute/ProtectedRoute";
 import { Nav } from "@components/Shared/Nav/Nav";
 import { BottomTabBar } from "@components/Shared/Nav/BottomTabBar";
@@ -63,6 +64,7 @@ const RootLayout = () => {
   return (
     <Layout>
       <Nav />
+      <ChatRecoveryBanner />
       <ToastContainer position="top-center" />
       <div className="flex-1 overflow-y-auto pb-16 md:pb-0 print:overflow-visible print:pb-0">
         <Outlet />

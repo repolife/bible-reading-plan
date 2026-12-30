@@ -74,30 +74,34 @@ export const ChatRecoveryBanner = () => {
 
         {expanded && (
           <div className="mt-3 pt-3 border-t border-amber-200 space-y-2.5 text-xs text-amber-950">
+            <p className="font-semibold">Steps for the Element X app:</p>
             <ol className="list-decimal pl-5 space-y-1.5 leading-relaxed">
               <li>
-                <strong>Force-close Element X</strong> completely (swipe it out of Recent Apps) and reopen it. If you saw{" "}
+                <strong>Force-close the Element X app</strong> completely (swipe it out of Recent Apps) and reopen it. If Element X showed{" "}
                 <em>&ldquo;Device removed&rdquo;</em>, tap <strong>OK</strong>.
               </li>
               <li>
-                Sign in with server <strong>ozark-fellowship.netlify.app</strong>, your <strong>chat username</strong>, and your{" "}
+                In <strong>Element X</strong>, sign in with server <strong>ozark-fellowship.netlify.app</strong>, your <strong>chat username</strong>, and your{" "}
                 <strong>chat password</strong>.{" "}
                 <span className="font-medium">
                   Note: Your Element X chat password is separate from your Fellowship website password.
                 </span>
               </li>
               <li>
-                <strong>If it says &ldquo;Incorrect username or password&rdquo;:</strong> Open{" "}
+                <strong>If Element X says &ldquo;Incorrect username or password&rdquo;:</strong> On this Fellowship website, open{" "}
                 <strong>Account → Chat</strong> (the <strong>Chat</strong> tab, <em>not</em> the Password tab) to set or collect your{" "}
                 <strong>chat password</strong> (at least 10 characters), then tap{" "}
                 <strong>Open chat in Element X</strong>.
               </li>
               <li>
-                <strong>If Element X just sits and spins on &ldquo;Continue&rdquo;:</strong> Force-close Element X again, try toggling Wi-Fi off (use cellular), or clear the Element X app cache in your phone&apos;s Settings → Apps → Element X → Storage.
+                <strong>If Element X sits and spins on &ldquo;Continue&rdquo;:</strong> Force-close Element X again, try toggling Wi-Fi off (use cellular), or clear the Element X app cache in your phone&apos;s Settings → Apps → Element X → Storage.
+              </li>
+              <li>
+                <strong>Older messages say &ldquo;Waiting for this message&rdquo; in Element X:</strong> New messages will work normally! Because chats are end-to-end encrypted, signing back in starts a new device session. If you saved a <strong>Recovery Key</strong>, open the <strong>Element X app → tap your profile picture (top-left) → Settings → Encryption / Chat Backup</strong> (or the verify banner) and enter your Recovery Key to unlock older messages. If you don&apos;t have a Recovery Key, older encrypted messages from before today can&apos;t be unlocked, but all new messages going forward will work normally (save your new Recovery Key under <strong>Settings → Encryption</strong> in Element X for the future).
               </li>
             </ol>
             <p className="text-amber-900">
-              Still seeing <em>&ldquo;User account has been locked&rdquo;</em>? Let an admin know so they can re-enable your account.
+              Still seeing <em>&ldquo;User account has been locked&rdquo;</em> in Element X? Let an admin know so they can re-enable your account.
             </p>
           </div>
         )}
